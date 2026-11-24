@@ -15,6 +15,7 @@ import uuid
 import pandas as pd
 import numpy as np
 import os
+import subprocess
 import sqlite3
 import joblib
 
@@ -724,7 +725,7 @@ def obabel_to_smiles(
     chemical files directly into the component.
     """
     tmp_fle = random_fle("smi")
-    os.system(f"obabel {fle} -O {tmp_fle}")
+    subprocess.run(["obabel", str(fle), "-O", str(tmp_fle)], check=False, shell=False)
     smis = tmp_fle.read_text().split()
 
     smis_cleaned = []
