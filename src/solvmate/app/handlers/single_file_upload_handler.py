@@ -13,7 +13,7 @@ class SingleFileUploadHandler(BaseHandler):
         print(req)
         print("************")
         suf = Path(req["filename"]).suffix[1:]
-        if not suf:
+        if not suf or not suf.isascii() or not suf.isalnum():
             self.write(failure)
             return
         fle = random_fle(suf=suf)
