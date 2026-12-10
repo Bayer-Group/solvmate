@@ -68,6 +68,7 @@ enum Op {
     Add(Var, Var),
     Sub(Var, Var),
     Mul(Var, Var),
+    Scale(Var, f32),
     MatMul(Var, Var),
     Relu(Var),
     Silu(Var),
@@ -298,6 +299,14 @@ impl Tape {
         }
         let req = self.nodes[a.0].requires_grad || self.nodes[b.0].requires_grad;
         self.push_node(ar, ac, out, req, Op::Mul(a, b))
+    }
+
+    /// Multiplies every element of `x` by constant scalar `factor`.
+    pub fn scale(&mut self, x: Var, factor: f32) -> Var {
+        let (r, c) = self.shape(x);
+        let out: Vec<f32> = self.nodes[x.0].data.iter().map(|&v| v * factor).collect();
+        let req = self.nodes[x.0].requires_grad;
+        self.push_node(r, c, out, req, Op::Scale(x, factor))
     }
 
     /// Matrix multiplication `[m, k] @ [k, n] -> [m, n]` (uses Apple Accelerate AMX on macOS).
@@ -726,6 +735,14 @@ impl Tape {
                                 }
                                 bg[r] += acc;
                             }
+                        }
+                    }
+                }
+                Op::Scale(x, factor) => {
+                    if self.nodes[x.0].requires_grad {
+                        let xg = &mut self.nodes[x.0].grad;
+                        for (dst, &v) in xg.iter_mut().zip(&dy) {
+                            *dst += v * factor;
                         }
                     }
                 }

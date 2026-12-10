@@ -1,19 +1,34 @@
 //! Zero-dependency neural network, arena autograd, Apple Accelerate AMX GEMM,
-//! `GINEConv` molecular encoder, `AdamW` optimizer, and weighted least-squares ranker.
+//! `GINEConv` molecular encoder, Siamese antisymmetric solubility model, `f16` checkpoints,
+//! `AdamW` optimizer, `BigSolDB` 2.2 trainer/evaluator, and weighted least-squares ranker.
 //!
 //! All code is safe Rust except the ~15-line macOS `Accelerate.framework` `cblas_sgemm`
 //! FFI binding in [`blas`].
 
 pub mod autograd;
 pub mod blas;
+pub mod checkpoint;
+pub mod dataset;
 pub mod gnn;
+pub mod model;
 pub mod optim;
 pub mod rank;
 pub mod rng;
+pub mod train;
 
 pub use autograd::{Param, Tape, Var};
 pub use blas::{gemm, gemm_fallback, using_accelerate};
+pub use checkpoint::{
+    CheckpointError, CheckpointHeader, WeightDtype, decode_checkpoint, encode_checkpoint,
+    f16_to_f32, f32_to_f16,
+};
+pub use dataset::{
+    EvalMetrics, Observation, SolubilityDataset, SoluteSplit, evaluate_model, kendall_tau_b,
+    spearman_rho,
+};
 pub use gnn::{BatchedGraph, GatedAttentionReadout, GineLayer, LayerNorm, Linear, MolEncoder};
+pub use model::{ModelConfig, RankedSolventResult, SolvmateModel, TrainingBatch, encode_temp_features};
 pub use optim::{AdamW, AdamWConfig};
 pub use rank::{AnchorObs, PairwiseObs, solve_least_squares};
 pub use rng::Rng;
+pub use train::{TrainConfig, TrainSummary, train_model};

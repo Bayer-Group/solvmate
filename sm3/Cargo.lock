@@ -11,6 +11,7 @@ name = "solvmate-cli"
 version = "3.0.0-alpha.0"
 dependencies = [
  "solvmate-chem",
+ "solvmate-nn",
 ]
 
 [[package]]

@@ -19,6 +19,7 @@ repository = "https://github.com/Bayer-Group/solvmate"
 # Add sibling crates here as other crates begin importing them.
 [workspace.dependencies]
 solvmate-chem = { path = "crates/solvmate-chem" }
+solvmate-nn = { path = "crates/solvmate-nn" }
 
 [workspace.lints.rust]
 # Deny unsafe globally; individual pure-safe crates tighten this to `forbid`,
@@ -30,6 +31,7 @@ unreachable_pub = "warn"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
+similar_names = "allow"
 unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"

@@ -1,0 +1,718 @@
+//! `BigSolDB` 2.2 CSV loader, solute-grouped train/val/test splits, batch sampling,
+//! and ranking/regression evaluation metrics (Spearman ρ, Kendall τ, MAE, RMSE, R²).
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+
+use solvmate_chem::{MolGraph, featurize_molecule, parse_smiles, to_canonical_smiles};
+
+use crate::gnn::BatchedGraph;
+use crate::model::{SolvmateModel, TrainingBatch, encode_temp_features};
+use crate::rank::{AnchorObs, PairwiseObs, solve_least_squares};
+use crate::rng::Rng;
+use crate::autograd::Tape;
+
+/// One experimental solubility measurement from `BigSolDB` 2.2.
+#[derive(Debug, Clone, Copy)]
+pub struct Observation {
+    pub solute_id: usize,
+    pub solvent_id: usize,
+    pub temp_k: f32,
+    pub log_s: f32,
+}
+
+/// Pre-featurized in-memory solubility dataset with unique molecule pools.
+#[derive(Debug, Clone)]
+pub struct SolubilityDataset {
+    pub solute_smiles: Vec<String>,
+    pub solute_graphs: Vec<MolGraph>,
+    pub solvent_smiles: Vec<String>,
+    pub solvent_graphs: Vec<MolGraph>,
+    /// All valid observations grouped by `solute_id` (`by_solute[solute_id]`).
+    pub by_solute: Vec<Vec<Observation>>,
+    pub total_observations: usize,
+    pub skipped_rows: usize,
+}
+
+/// Solute-disjoint train / val / test split indices (`solute_id` lists).
+#[derive(Debug, Clone)]
+pub struct SoluteSplit {
+    pub train_solutes: Vec<usize>,
+    pub val_solutes: Vec<usize>,
+    pub test_solutes: Vec<usize>,
+}
+
+/// Summary evaluation metrics on an unseen set of solutes.
+#[derive(Debug, Clone, Copy)]
+pub struct EvalMetrics {
+    pub num_solutes: usize,
+    pub num_ranked_solutes: usize,
+    pub num_observations: usize,
+    /// Mean per-solute Spearman rank correlation (calibrated pairwise + abs model).
+    pub mean_spearman: f64,
+    /// Median per-solute Spearman rank correlation.
+    pub median_spearman: f64,
+    /// Mean per-solute Kendall's tau-b rank correlation.
+    pub mean_kendall: f64,
+    /// Mean per-solute Spearman using the absolute head alone (baseline comparison).
+    pub abs_only_spearman: f64,
+    /// Overall absolute `log10 S` MAE (mol/L).
+    pub abs_mae: f64,
+    /// Overall absolute `log10 S` RMSE (mol/L).
+    pub abs_rmse: f64,
+    /// Overall absolute `log10 S` R².
+    pub abs_r2: f64,
+}
+
+impl SolubilityDataset {
+    /// Loads `BigSolDBv2.2.csv` (Zenodo `22648301`, CC-BY-4.0), deduplicating and featurizing
+    /// every unique solute and solvent molecule once.
+    ///
+    /// Expects `BigSolDB` v2.2 columns:
+    /// - col 0: `SMILES_Solute`
+    /// - col 1: `Temperature_K`
+    /// - col 3: `SMILES_Solvent`
+    /// - col 6: `LogS(mol/L)`
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the CSV cannot be opened or contains no valid rows.
+    #[allow(clippy::too_many_lines)]
+    pub fn load_bigsoldb_csv(path: &Path) -> Result<Self, String> {
+        let file = File::open(path)
+            .map_err(|e| format!("failed to open {}: {e}", path.display()))?;
+        let reader = BufReader::new(file);
+
+        let mut solute_map: HashMap<String, usize> = HashMap::new();
+        let mut solute_smiles = Vec::new();
+        let mut solute_graphs = Vec::new();
+        let mut by_solute: Vec<Vec<Observation>> = Vec::new();
+
+        let mut solvent_map: HashMap<String, usize> = HashMap::new();
+        let mut solvent_smiles = Vec::new();
+        let mut solvent_graphs = Vec::new();
+
+        let mut total_observations = 0_usize;
+        let mut skipped_rows = 0_usize;
+
+        for (line_idx, line_res) in reader.lines().enumerate() {
+            let line = line_res.map_err(|e| format!("I/O error on line {}: {e}", line_idx + 1))?;
+            if line_idx == 0 || line.trim().is_empty() {
+                continue;
+            }
+            let cols = csv_first_cols(&line, 7);
+            if cols.len() < 7 {
+                skipped_rows += 1;
+                continue;
+            }
+            let raw_solu = cols[0].trim();
+            let raw_temp = cols[1].trim();
+            let raw_solv = cols[3].trim();
+            let raw_logs = cols[6].trim();
+
+            if raw_solu.is_empty()
+                || raw_solu == "-"
+                || raw_solv.is_empty()
+                || raw_solv == "-"
+                || raw_logs.is_empty()
+            {
+                skipped_rows += 1;
+                continue;
+            }
+
+            let (Ok(temp_k), Ok(log_s)) = (raw_temp.parse::<f32>(), raw_logs.parse::<f32>()) else {
+                skipped_rows += 1;
+                continue;
+            };
+            if !temp_k.is_finite() || temp_k <= 0.0 || !log_s.is_finite() {
+                skipped_rows += 1;
+                continue;
+            }
+
+            let solute_id = if let Some(&id) = solute_map.get(raw_solu) {
+                id
+            } else {
+                let Ok(mol) = parse_smiles(raw_solu) else {
+                    skipped_rows += 1;
+                    continue;
+                };
+                let can = to_canonical_smiles(&mol);
+                if let Some(&id) = solute_map.get(&can) {
+                    solute_map.insert(raw_solu.to_string(), id);
+                    id
+                } else {
+                    let id = solute_graphs.len();
+                    solute_smiles.push(can.clone());
+                    solute_graphs.push(featurize_molecule(&mol));
+                    by_solute.push(Vec::new());
+                    solute_map.insert(can, id);
+                    solute_map.insert(raw_solu.to_string(), id);
+                    id
+                }
+            };
+
+            let solvent_id = if let Some(&id) = solvent_map.get(raw_solv) {
+                id
+            } else {
+                let Ok(mol) = parse_smiles(raw_solv) else {
+                    skipped_rows += 1;
+                    continue;
+                };
+                let can = to_canonical_smiles(&mol);
+                if let Some(&id) = solvent_map.get(&can) {
+                    solvent_map.insert(raw_solv.to_string(), id);
+                    id
+                } else {
+                    let id = solvent_graphs.len();
+                    solvent_smiles.push(can.clone());
+                    solvent_graphs.push(featurize_molecule(&mol));
+                    solvent_map.insert(can, id);
+                    solvent_map.insert(raw_solv.to_string(), id);
+                    id
+                }
+            };
+
+            by_solute[solute_id].push(Observation {
+                solute_id,
+                solvent_id,
+                temp_k,
+                log_s,
+            });
+            total_observations += 1;
+        }
+
+        if total_observations == 0 {
+            return Err("dataset contains 0 valid solubility observations".to_string());
+        }
+
+        Ok(Self {
+            solute_smiles,
+            solute_graphs,
+            solvent_smiles,
+            solvent_graphs,
+            by_solute,
+            total_observations,
+            skipped_rows,
+        })
+    }
+
+    /// Creates a deterministic solute-disjoint `(train, val, test)` split (e.g. `0.8, 0.1, 0.1`).
+    ///
+    /// Every solute appears in strictly one split so validation/test measure true unseen-solute generalization.
+    #[must_use]
+    pub fn split_by_solute(&self, train_frac: f32, val_frac: f32, seed: u64) -> SoluteSplit {
+        let mut ids: Vec<usize> = (0..self.solute_graphs.len()).collect();
+        let mut rng = Rng::new(seed);
+        rng.shuffle(&mut ids);
+
+        let n = ids.len();
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let n_train = ((n as f32) * train_frac).round() as usize;
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let n_val = ((n as f32) * val_frac).round() as usize;
+
+        let n_train = n_train.min(n);
+        let n_val = n_val.min(n.saturating_sub(n_train));
+
+        SoluteSplit {
+            train_solutes: ids[..n_train].to_vec(),
+            val_solutes: ids[n_train..n_train + n_val].to_vec(),
+            test_solutes: ids[n_train + n_val..].to_vec(),
+        }
+    }
+
+    /// Computes `(mean, std)` of `log_s` over a subset of `solute_ids`.
+    #[must_use]
+    pub fn target_stats(&self, solute_ids: &[usize]) -> (f32, f32) {
+        let mut sum = 0.0_f64;
+        let mut count = 0_u64;
+        for &sid in solute_ids {
+            for obs in &self.by_solute[sid] {
+                sum += f64::from(obs.log_s);
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return (0.0, 1.0);
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let mean = sum / (count as f64);
+        let mut var_sum = 0.0_f64;
+        for &sid in solute_ids {
+            for obs in &self.by_solute[sid] {
+                let d = f64::from(obs.log_s) - mean;
+                var_sum += d * d;
+            }
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let std = (var_sum / (count as f64)).sqrt().max(1e-6);
+        #[allow(clippy::cast_possible_truncation)]
+        (mean as f32, std as f32)
+    }
+
+    /// Builds one deduplicated [`TrainingBatch`] for a mini-batch of `batch_solute_ids`.
+    ///
+    /// Caps sampled observations (`max_obs_per_solute`) and pairs (`max_pairs_per_solute`)
+    /// per solute so heavily measured compounds do not dominate the loss.
+    #[must_use]
+    pub fn build_training_batch(
+        &self,
+        batch_solute_ids: &[usize],
+        max_obs_per_solute: usize,
+        max_pairs_per_solute: usize,
+        rng: &mut Rng,
+    ) -> TrainingBatch {
+        let mut solu_refs: Vec<&MolGraph> = Vec::with_capacity(batch_solute_ids.len());
+        let mut solv_local_map: HashMap<usize, usize> = HashMap::new();
+        let mut solv_refs: Vec<&MolGraph> = Vec::new();
+
+        let mut obs_solute_idx = Vec::new();
+        let mut obs_solvent_idx = Vec::new();
+        let mut obs_temp_feats = Vec::new();
+        let mut obs_log_s = Vec::new();
+        let mut pairs = Vec::new();
+
+        for (local_solu_idx, &sid) in batch_solute_ids.iter().enumerate() {
+            solu_refs.push(&self.solute_graphs[sid]);
+            let all_obs = &self.by_solute[sid];
+            if all_obs.is_empty() {
+                continue;
+            }
+
+            // Sample up to `max_obs_per_solute` observations uniformly without replacement.
+            let mut indices: Vec<usize> = (0..all_obs.len()).collect();
+            if indices.len() > max_obs_per_solute {
+                rng.shuffle(&mut indices);
+                indices.truncate(max_obs_per_solute);
+            }
+
+            let obs_start = obs_solute_idx.len();
+            for &oi in &indices {
+                let obs = all_obs[oi];
+                let local_solv = if let Some(&ls) = solv_local_map.get(&obs.solvent_id) {
+                    ls
+                } else {
+                    let next = solv_refs.len();
+                    solv_local_map.insert(obs.solvent_id, next);
+                    solv_refs.push(&self.solvent_graphs[obs.solvent_id]);
+                    next
+                };
+                obs_solute_idx.push(local_solu_idx);
+                obs_solvent_idx.push(local_solv);
+                obs_temp_feats.extend_from_slice(&encode_temp_features(obs.temp_k));
+                obs_log_s.push(obs.log_s);
+            }
+            let obs_end = obs_solute_idx.len();
+            let k = obs_end - obs_start;
+
+            // Sample within-solute pairs (a, b) with distinct measurements.
+            if k >= 2 {
+                let mut cand_pairs = Vec::with_capacity(k * (k - 1) / 2);
+                for i in obs_start..obs_end {
+                    for j in (i + 1)..obs_end {
+                        if (obs_log_s[j] - obs_log_s[i]).abs() >= 0.05 {
+                            cand_pairs.push((i, j));
+                        }
+                    }
+                }
+                if cand_pairs.len() > max_pairs_per_solute {
+                    rng.shuffle(&mut cand_pairs);
+                    cand_pairs.truncate(max_pairs_per_solute);
+                }
+                pairs.extend(cand_pairs);
+            }
+        }
+
+        TrainingBatch {
+            solutes: BatchedGraph::from_graphs(&solu_refs),
+            solvents: BatchedGraph::from_graphs(&solv_refs),
+            obs_solute_idx,
+            obs_solvent_idx,
+            obs_temp_feats,
+            obs_log_s,
+            pairs,
+        }
+    }
+}
+
+/// Evaluates a [`SolvmateModel`] on a set of unseen `solute_ids`.
+///
+/// Pre-encodes all unique solutes and solvents **once** in a single inference pass, then
+/// scores both the absolute head and the antisymmetric pairwise + least-squares ranker per solute.
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn evaluate_model(
+    model: &SolvmateModel,
+    dataset: &SolubilityDataset,
+    solute_ids: &[usize],
+) -> EvalMetrics {
+    let d = model.config.hidden_dim;
+    let mut tape = Tape::new_inference();
+    let mut unused = Vec::new();
+
+    // 1. Encode all evaluation solutes once
+    let solu_refs: Vec<&MolGraph> = solute_ids
+        .iter()
+        .map(|&sid| &dataset.solute_graphs[sid])
+        .collect();
+    let solu_batch = BatchedGraph::from_graphs(&solu_refs);
+    let z_solu_var = model
+        .solute_encoder
+        .forward(&mut tape, &solu_batch, &mut unused);
+    let z_solu_all = tape.data(z_solu_var).to_vec();
+
+    // 2. Encode all solvents in dataset once
+    let solv_refs: Vec<&MolGraph> = dataset.solvent_graphs.iter().collect();
+    let solv_batch = BatchedGraph::from_graphs(&solv_refs);
+    let z_solv_var = model
+        .solvent_encoder
+        .forward(&mut tape, &solv_batch, &mut unused);
+    let z_solv_all = tape.data(z_solv_var).to_vec();
+
+    let mut spears = Vec::new();
+    let mut abs_spears = Vec::new();
+    let mut kendalls = Vec::new();
+    let mut all_y_true: Vec<f64> = Vec::new();
+    let mut all_y_pred: Vec<f64> = Vec::new();
+
+    for (local_s, &sid) in solute_ids.iter().enumerate() {
+        let obs_list = &dataset.by_solute[sid];
+        if obs_list.is_empty() {
+            continue;
+        }
+        let z_solu = &z_solu_all[local_s * d..(local_s + 1) * d];
+        let n = obs_list.len();
+
+        // Absolute head predictions for all conditions of this solute
+        tape.clear();
+        let mut abs_in = Vec::with_capacity(n * (2 * d + 2));
+        let mut t_feats = Vec::with_capacity(n * 2);
+        for obs in obs_list {
+            let tf = encode_temp_features(obs.temp_k);
+            t_feats.extend_from_slice(&tf);
+            abs_in.extend_from_slice(z_solu);
+            abs_in.extend_from_slice(&z_solv_all[obs.solvent_id * d..(obs.solvent_id + 1) * d]);
+            abs_in.extend_from_slice(&tf);
+        }
+        let abs_v = tape.input(n, 2 * d + 2, abs_in);
+        let h1 = model.abs_fc1.forward(&mut tape, abs_v, &mut unused);
+        let a1 = tape.silu(h1);
+        let out = model.abs_fc2.forward(&mut tape, a1, &mut unused);
+        let abs_preds: Vec<f64> = tape
+            .data(out)
+            .iter()
+            .map(|&v| f64::from(v * model.y_std + model.y_mean))
+            .collect();
+
+        let y_true: Vec<f64> = obs_list.iter().map(|o| f64::from(o.log_s)).collect();
+        all_y_true.extend_from_slice(&y_true);
+        all_y_pred.extend_from_slice(&abs_preds);
+
+        // Compute pairwise + least-squares ranking correlation for solutes with >= 3 conditions
+        // (cap huge temperature grids to 48 representative points for fast O(N^2) pairwise eval)
+        if n >= 3 {
+            let step = (n / 48).max(1);
+            let sub_idx: Vec<usize> = (0..n).step_by(step).take(48).collect();
+            let m = sub_idx.len();
+
+            if m >= 3 {
+                let num_pairs = m * (m - 1) / 2;
+                let row_dim = 3 * d + 4;
+                let mut ab_data = Vec::with_capacity(num_pairs * row_dim);
+                let mut ba_data = Vec::with_capacity(num_pairs * row_dim);
+                let mut pair_ij = Vec::with_capacity(num_pairs);
+
+                for i in 0..m {
+                    let oi = obs_list[sub_idx[i]];
+                    let ti = &t_feats[sub_idx[i] * 2..(sub_idx[i] + 1) * 2];
+                    let zi = &z_solv_all[oi.solvent_id * d..(oi.solvent_id + 1) * d];
+                    for j in (i + 1)..m {
+                        let oj = obs_list[sub_idx[j]];
+                        let tj = &t_feats[sub_idx[j] * 2..(sub_idx[j] + 1) * 2];
+                        let zj = &z_solv_all[oj.solvent_id * d..(oj.solvent_id + 1) * d];
+                        pair_ij.push((i, j));
+
+                        ab_data.extend_from_slice(z_solu);
+                        ab_data.extend_from_slice(zi);
+                        ab_data.extend_from_slice(zj);
+                        ab_data.extend_from_slice(ti);
+                        ab_data.extend_from_slice(tj);
+
+                        ba_data.extend_from_slice(z_solu);
+                        ba_data.extend_from_slice(zj);
+                        ba_data.extend_from_slice(zi);
+                        ba_data.extend_from_slice(tj);
+                        ba_data.extend_from_slice(ti);
+                    }
+                }
+
+                tape.clear();
+                let w1 = tape.param(&model.pair_fc1.weight);
+                let b1 = tape.param(&model.pair_fc1.bias);
+                let w2 = tape.param(&model.pair_fc2.weight);
+                let b2 = tape.param(&model.pair_fc2.bias);
+                let ab_v = tape.input(num_pairs, row_dim, ab_data);
+                let ba_v = tape.input(num_pairs, row_dim, ba_data);
+
+                let mm_ab1 = tape.matmul(ab_v, w1);
+                let h_ab1 = tape.add(mm_ab1, b1);
+                let act_ab = tape.silu(h_ab1);
+                let mm_ab2 = tape.matmul(act_ab, w2);
+                let phi_ab = tape.add(mm_ab2, b2);
+
+                let mm_ba1 = tape.matmul(ba_v, w1);
+                let h_ba1 = tape.add(mm_ba1, b1);
+                let act_ba = tape.silu(h_ba1);
+                let mm_ba2 = tape.matmul(act_ba, w2);
+                let phi_ba = tape.add(mm_ba2, b2);
+
+                let ab_vals = tape.data(phi_ab);
+                let ba_vals = tape.data(phi_ba);
+                let mut p_obs = Vec::with_capacity(num_pairs);
+                for (p_idx, &(i, j)) in pair_ij.iter().enumerate() {
+                    let delta =
+                        0.5 * f64::from(ab_vals[p_idx] - ba_vals[p_idx]) * f64::from(model.y_std);
+                    p_obs.push(PairwiseObs {
+                        idx_a: i,
+                        idx_b: j,
+                        delta_log_s: delta,
+                        weight: 1.0,
+                    });
+                }
+
+                let sub_abs: Vec<f64> = sub_idx.iter().map(|&idx| abs_preds[idx]).collect();
+                let anchors: Vec<AnchorObs> = sub_abs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &val)| AnchorObs {
+                        idx: i,
+                        log_s: val,
+                        weight: 0.25,
+                    })
+                    .collect();
+                let ranked = solve_least_squares(m, &p_obs, &anchors).unwrap_or_else(|| sub_abs.clone());
+                let sub_true: Vec<f64> = sub_idx.iter().map(|&idx| y_true[idx]).collect();
+
+                if let Some(rho) = spearman_rho(&sub_true, &ranked) {
+                    spears.push(rho);
+                }
+                if let Some(rho_abs) = spearman_rho(&sub_true, &sub_abs) {
+                    abs_spears.push(rho_abs);
+                }
+                if let Some(tau) = kendall_tau_b(&sub_true, &ranked) {
+                    kendalls.push(tau);
+                }
+            }
+        }
+    }
+
+    let (abs_mae, abs_rmse, abs_r2) = regression_metrics(&all_y_true, &all_y_pred);
+    let mean_spearman = mean_slice(&spears);
+    let median_spearman = median_slice(&mut spears);
+    let mean_kendall = mean_slice(&kendalls);
+    let abs_only_spearman = mean_slice(&abs_spears);
+
+    EvalMetrics {
+        num_solutes: solute_ids.len(),
+        num_ranked_solutes: spears.len(),
+        num_observations: all_y_true.len(),
+        mean_spearman,
+        median_spearman,
+        mean_kendall,
+        abs_only_spearman,
+        abs_mae,
+        abs_rmse,
+        abs_r2,
+    }
+}
+
+fn mean_slice(xs: &[f64]) -> f64 {
+    if xs.is_empty() {
+        return 0.0;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    {
+        xs.iter().sum::<f64>() / (xs.len() as f64)
+    }
+}
+
+fn median_slice(xs: &mut [f64]) -> f64 {
+    if xs.is_empty() {
+        return 0.0;
+    }
+    xs.sort_by(f64::total_cmp);
+    let mid = xs.len() / 2;
+    if xs.len().is_multiple_of(2) {
+        f64::midpoint(xs[mid - 1], xs[mid])
+    } else {
+        xs[mid]
+    }
+}
+
+fn regression_metrics(y_true: &[f64], y_pred: &[f64]) -> (f64, f64, f64) {
+    if y_true.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let n = y_true.len() as f64;
+    let mean_y = y_true.iter().sum::<f64>() / n;
+    let mut mae = 0.0_f64;
+    let mut sse = 0.0_f64;
+    let mut sst = 0.0_f64;
+    for (&yt, &yp) in y_true.iter().zip(y_pred) {
+        let err = yp - yt;
+        mae += err.abs();
+        sse += err * err;
+        let dy = yt - mean_y;
+        sst += dy * dy;
+    }
+    let r2 = if sst > 1e-12 { 1.0 - sse / sst } else { 0.0 };
+    (mae / n, (sse / n).sqrt(), r2)
+}
+
+/// Computes Spearman's rank correlation $\rho$ with average tie ranks.
+#[must_use]
+pub fn spearman_rho(x: &[f64], y: &[f64]) -> Option<f64> {
+    if x.len() != y.len() || x.len() < 2 {
+        return None;
+    }
+    let rx = average_ranks(x);
+    let ry = average_ranks(y);
+    pearson_r(&rx, &ry)
+}
+
+/// Computes Kendall's `tau-b` rank correlation (handles ties cleanly).
+#[must_use]
+pub fn kendall_tau_b(x: &[f64], y: &[f64]) -> Option<f64> {
+    let n = x.len();
+    if n != y.len() || n < 2 {
+        return None;
+    }
+    let mut concordant = 0.0_f64;
+    let mut discordant = 0.0_f64;
+    let mut ties_x = 0.0_f64;
+    let mut ties_y = 0.0_f64;
+
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let dx = x[j] - x[i];
+            let dy = y[j] - y[i];
+            let tx = dx.abs() < 1e-12;
+            let ty = dy.abs() < 1e-12;
+            if tx && ty {
+                continue;
+            }
+            if tx {
+                ties_x += 1.0;
+            } else if ty {
+                ties_y += 1.0;
+            } else if dx * dy > 0.0 {
+                concordant += 1.0;
+            } else {
+                discordant += 1.0;
+            }
+        }
+    }
+    let denom = ((concordant + discordant + ties_x) * (concordant + discordant + ties_y)).sqrt();
+    if denom < 1e-12 {
+        None
+    } else {
+        Some((concordant - discordant) / denom)
+    }
+}
+
+fn average_ranks(vals: &[f64]) -> Vec<f64> {
+    let n = vals.len();
+    let mut idx: Vec<usize> = (0..n).collect();
+    idx.sort_by(|&a, &b| vals[a].total_cmp(&vals[b]));
+    let mut ranks = vec![0.0_f64; n];
+    let mut i = 0_usize;
+    while i < n {
+        let mut j = i + 1;
+        while j < n && (vals[idx[j]] - vals[idx[i]]).abs() < 1e-12 {
+            j += 1;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let avg_rank = 0.5 * ((i + j - 1) as f64);
+        for &pos in &idx[i..j] {
+            ranks[pos] = avg_rank;
+        }
+        i = j;
+    }
+    ranks
+}
+
+fn pearson_r(x: &[f64], y: &[f64]) -> Option<f64> {
+    #[allow(clippy::cast_precision_loss)]
+    let n = x.len() as f64;
+    let mx = x.iter().sum::<f64>() / n;
+    let my = y.iter().sum::<f64>() / n;
+    let mut num = 0.0_f64;
+    let mut sx = 0.0_f64;
+    let mut sy = 0.0_f64;
+    for (&xi, &yi) in x.iter().zip(y) {
+        let dx = xi - mx;
+        let dy = yi - my;
+        num += dx * dy;
+        sx += dx * dx;
+        sy += dy * dy;
+    }
+    let denom = (sx * sy).sqrt();
+    if denom < 1e-12 { None } else { Some(num / denom) }
+}
+
+/// Splits the first `max_cols` fields of an RFC 4180 CSV line (handling quoted commas).
+fn csv_first_cols(line: &str, max_cols: usize) -> Vec<String> {
+    let mut cols = Vec::with_capacity(max_cols);
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    cur.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                cur.push(ch);
+            }
+        } else {
+            match ch {
+                '"' => in_quotes = true,
+                ',' => {
+                    cols.push(std::mem::take(&mut cur));
+                    if cols.len() == max_cols {
+                        return cols;
+                    }
+                }
+                '\r' => {}
+                _ => cur.push(ch),
+            }
+        }
+    }
+    if cols.len() < max_cols {
+        cols.push(cur);
+    }
+    cols
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spearman_and_kendall_exact_values() {
+        let a = [1.0, 2.0, 3.0, 4.0, 5.0];
+        let b = [10.0, 20.0, 30.0, 40.0, 50.0];
+        let rev = [5.0, 4.0, 3.0, 2.0, 1.0];
+        assert!((spearman_rho(&a, &b).unwrap_or(0.0) - 1.0).abs() < 1e-12);
+        assert!((spearman_rho(&a, &rev).unwrap_or(0.0) - (-1.0)).abs() < 1e-12);
+        assert!((kendall_tau_b(&a, &b).unwrap_or(0.0) - 1.0).abs() < 1e-12);
+        assert!((kendall_tau_b(&a, &rev).unwrap_or(0.0) - (-1.0)).abs() < 1e-12);
+    }
+}
