@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Solvmate 3.0 (Zero-Dependency WASM Prototype)</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 720px;
+      margin: 2rem auto;
+      padding: 0 1rem;
+      line-height: 1.5;
+      color: #1f2933;
+    }
+    code {
+      background: #f1f5f9;
+      padding: 0.15rem 0.35rem;
+      border-radius: 4px;
+    }
+    #status {
+      padding: 0.75rem 1rem;
+      border-radius: 6px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+    }
+  </style>
+</head>
+<body>
+  <h1>Solvmate 3.0</h1>
+  <p>Serverless, zero-dependency Rust &rarr; WebAssembly static shell.</p>
+  <div id="status">Loading <code>solvmate_web.wasm</code>...</div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
