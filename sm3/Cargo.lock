@@ -24,6 +24,9 @@ dependencies = [
 [[package]]
 name = "solvmate-sketcher"
 version = "3.0.0-alpha.0"
+dependencies = [
+ "solvmate-chem",
+]
 
 [[package]]
 name = "solvmate-web"

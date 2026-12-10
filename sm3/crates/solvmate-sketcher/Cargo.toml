@@ -8,7 +8,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-# Internal dependencies (e.g. solvmate-chem) added as modules use them.
+solvmate-chem.workspace = true
 
 [lints]
 workspace = true

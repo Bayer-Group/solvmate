@@ -1,37 +1,19 @@
 #![forbid(unsafe_code)]
 
-//! Headless 2D small-molecule sketcher state machine for Solvmate 3.0.
+//! Zero-dependency headless 2D small-molecule sketcher for Solvmate 3.0.
 //!
-//! Decoupled from DOM/Canvas so all Ketcher-derived editing rules can be
-//! verified deterministically via `cargo test` (Phase 4).
+//! Architecture:
+//! - [`geometry`]: 2D vectors, hit-testing, 30° snapping, smart sprout angles, ring fusion, 2D stereo parity
+//! - [`layout`]: Pure-Rust SMILES → 2D coordinate layout generator
+//! - [`editor`]: Pure headless state machine (`EditorState::handle(InputEvent)`) + V2000 & SMILES I/O
+//! - [`render`]: Skeletal 2D renderer emitting platform-agnostic `Vec<DrawCmd>`
 
-/// Minimal placeholder state for the 2D sketcher.
-#[derive(Debug, Default)]
-pub struct EditorState {
-    atom_count: usize,
-}
+pub mod editor;
+pub mod geometry;
+pub mod layout;
+pub mod render;
 
-impl EditorState {
-    /// Creates an empty sketcher canvas.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self { atom_count: 0 }
-    }
-
-    /// Returns the number of drawn heavy atoms.
-    #[must_use]
-    pub const fn atom_count(&self) -> usize {
-        self.atom_count
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn starts_empty() {
-        let state = EditorState::new();
-        assert_eq!(state.atom_count(), 0);
-    }
-}
+pub use editor::{Atom2D, Bond2D, EditorState, HoverTarget, InputEvent, Key, RingTemplate, Tool};
+pub use geometry::{ATOM_HIT_RADIUS, BOND_HIT_RADIUS, BOND_LEN, SNAP_RADIUS, Vec2};
+pub use layout::generate_2d_coords;
+pub use render::{Color, DrawCmd, TextAlign, render};
