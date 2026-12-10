@@ -4,7 +4,7 @@ use std::fmt::{self, Write as _};
 
 use crate::element::Element;
 use crate::mol::{Atom, Bond, BondOrder, BondStereo, Molecule};
-use crate::perceive::perceive;
+use crate::perceive::{kekulize, perceive};
 
 /// Error returned when parsing a V2000 Molfile fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -281,8 +281,12 @@ pub fn to_molfile_v2000(mol: &Molecule, title: &str) -> String {
         }
     }
 
-    for bond in &mol.bonds {
-        let btype: u8 = match bond.order {
+    let kekule_orders = kekulize(mol);
+    for (b_idx, bond) in mol.bonds.iter().enumerate() {
+        let order = kekule_orders
+            .as_ref()
+            .map_or(bond.order, |orders| orders[b_idx]);
+        let btype: u8 = match order {
             BondOrder::Single => 1,
             BondOrder::Double => 2,
             BondOrder::Triple | BondOrder::Quadruple => 3,

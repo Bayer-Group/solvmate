@@ -122,9 +122,11 @@ pub fn parse_solvent_entry(input: &str) -> Result<SolventSpec, SolventParseError
         });
     }
 
-    // Direct SMILES (single or dot-separated mixture like "CCO.O" or "CS(C)=O")
+    // Direct SMILES (single or dot-separated mixture like "CCO.O", "CS(C)=O", "c1:c:c:c:c:c:1", "[CH3:1]O")
+    let allow_colon_smiles =
+        remainder.contains('[') || (remainder.contains('1') && remainder.chars().any(|c| c.is_ascii_lowercase()));
     if !remainder.contains(' ')
-        && !remainder.contains(':')
+        && (!remainder.contains(':') || allow_colon_smiles)
         && let Ok(mol) = parse_smiles(&remainder)
     {
         let parts: Vec<&str> = remainder.split('.').collect();
@@ -278,27 +280,31 @@ fn extract_temperature(raw: &str) -> Result<(f32, String), SolventParseError> {
     let mut i = 0_usize;
     while i < tokens.len() {
         let tok = tokens[i];
-        if let Some(tk) = parse_temp_token(tok)? {
+        let trimmed_tok = tok.trim_matches(|c| matches!(c, '(' | ')' | ',' | ';'));
+        if let Some(tk) = parse_temp_token(trimmed_tok)? {
             temp_k = Some(tk);
             i += 1;
             continue;
         }
-        // Handle split form like "50 C", "50 °C", "323 K"
-        if i + 1 < tokens.len()
-            && matches!(tokens[i + 1], "C" | "°C" | "K")
-            && let Ok(val) = tok.parse::<f32>()
-        {
-            let tk = if tokens[i + 1] == "K" {
-                val
-            } else {
-                val + KELVIN_OFFSET
-            };
-            validate_temp_k(raw, tk)?;
-            temp_k = Some(tk);
-            i += 2;
-            continue;
+        // Handle split form like "50 C", "50 °C", "323 K", "(25 °C)"
+        if i + 1 < tokens.len() {
+            let next_clean = tokens[i + 1].trim_matches(|c| matches!(c, '(' | ')' | ',' | ';'));
+            let unit_lower = next_clean.to_ascii_lowercase();
+            if matches!(unit_lower.as_str(), "c" | "°c" | "k")
+                && let Ok(val) = trimmed_tok.parse::<f32>()
+            {
+                let tk = if unit_lower == "k" {
+                    val
+                } else {
+                    val + KELVIN_OFFSET
+                };
+                validate_temp_k(raw, tk)?;
+                temp_k = Some(tk);
+                i += 2;
+                continue;
+            }
         }
-        kept.push(tok);
+        kept.push(tok.trim_end_matches(','));
         i += 1;
     }
 
@@ -306,7 +312,8 @@ fn extract_temperature(raw: &str) -> Result<(f32, String), SolventParseError> {
 }
 
 fn parse_temp_token(tok: &str) -> Result<Option<f32>, SolventParseError> {
-    if let Some(num) = tok.strip_suffix("°C").or_else(|| tok.strip_suffix('C'))
+    let lower = tok.to_ascii_lowercase();
+    if let Some(num) = lower.strip_suffix("°c").or_else(|| lower.strip_suffix('c'))
         && !num.is_empty()
         && let Ok(val) = num.parse::<f32>()
     {
@@ -314,7 +321,7 @@ fn parse_temp_token(tok: &str) -> Result<Option<f32>, SolventParseError> {
         validate_temp_k(tok, tk)?;
         return Ok(Some(tk));
     }
-    if let Some(num) = tok.strip_suffix('K')
+    if let Some(num) = lower.strip_suffix('k')
         && !num.is_empty()
         && let Ok(val) = num.parse::<f32>()
     {
@@ -341,14 +348,12 @@ fn parse_mixture(
     remainder: &str,
     temp_k: f32,
 ) -> Result<SolventSpec, SolventParseError> {
-    // Strip optional trailing "vol" / "v/v" / "w/w" / "mol" markers and parentheses around ratios.
-    let cleaned = remainder
-        .replace("(v/v)", " ")
-        .replace("(w/w)", " ")
-        .replace("vol", " ")
-        .replace(['(', ')'], " ");
+    // Strip trailing unit markers (v/v, w/w, m/m, mol, vol, %) and trailing parenthesized ratio
+    // blocks like `ethanol/water(70:30)vol` WITHOUT stripping `()` inside SMILES or IUPAC names.
+    let cleaned = strip_trailing_ratio_units(remainder);
 
-    // Split into optional left (names) and right (ratios) if '=' is present, or detect trailing ratio block.
+    // Split into optional left (names) and right (ratios) if '=' precedes a ratio clause,
+    // or detect a trailing ratio block.
     let (names_part, ratios_part) = split_names_and_ratios(&cleaned);
 
     // Split solvent names on `/` or `:`.
@@ -404,10 +409,60 @@ fn parse_mixture(
     })
 }
 
+/// Strips trailing ratio unit tags (`v/v`, `w/w`, `m/m`, `vol`, `mol`) and unwraps a trailing
+/// parenthesized ratio clause like `(70:30)` or `(1:1 v/v)` while preserving `()` inside SMILES
+/// (`CS(C)=O`) and chemical names (`bis(2-methoxyethyl)ether`).
+fn strip_trailing_ratio_units(input: &str) -> String {
+    let mut s = input.trim().to_string();
+    loop {
+        let lower = s.to_ascii_lowercase();
+        let stripped = [
+            "(v/v)", "(w/w)", "(m/m)", "(vol)", "(mol)", "v/v", "w/w", "m/m", "vol%", "wt%",
+            "mol%", "vol", "mol",
+        ]
+        .iter()
+        .find_map(|&suf| {
+            if lower.ends_with(suf) {
+                let cut = s.len() - suf.len();
+                // Require separator or paren boundary before bare word tags like "vol"/"mol"
+                let prev = s[..cut].chars().next_back();
+                let is_word_tag = suf.chars().all(|c| c.is_ascii_alphabetic());
+                if !is_word_tag || prev.is_none_or(|c| !c.is_ascii_alphanumeric()) {
+                    return Some(s[..cut].trim().to_string());
+                }
+            }
+            None
+        });
+        if let Some(next) = stripped {
+            s = next;
+            continue;
+        }
+        // Unwrap trailing parenthesized ratio group e.g. `ethanol/water(70:30)` -> `ethanol/water 70:30`
+        if s.ends_with(')')
+            && let Some(open_idx) = s.rfind('(')
+        {
+            let inner = s[open_idx + 1..s.len() - 1].trim();
+            let inner_clean = strip_trailing_ratio_units(inner);
+            let toks: Vec<&str> = inner_clean.split_whitespace().collect();
+            if !toks.is_empty() && toks.iter().all(|t| is_ratio_token(t)) {
+                let prefix = s[..open_idx].trim();
+                s = format!("{prefix} {inner_clean}");
+                continue;
+            }
+        }
+        break;
+    }
+    s
+}
+
 /// Separates solvent names from an optional ratio clause (e.g. `1:1`, `10 : 1`, `= 10 : 10 : 1`).
 fn split_names_and_ratios(cleaned: &str) -> (&str, Option<&str>) {
-    if let Some((left, right)) = cleaned.split_once('=') {
-        return (left.trim(), Some(right.trim()));
+    if let Some((left, right)) = cleaned.rsplit_once('=') {
+        let r = right.trim();
+        let r_toks: Vec<&str> = r.split_whitespace().collect();
+        if !r_toks.is_empty() && r_toks.iter().all(|t| is_ratio_token(t)) {
+            return (left.trim(), Some(r));
+        }
     }
 
     // Look for a trailing numeric ratio expression separated by whitespace (e.g. "EtOH / Wasser 1:1"
@@ -430,6 +485,7 @@ fn split_names_and_ratios(cleaned: &str) -> (&str, Option<&str>) {
         let candidate = cleaned[start_byte..].trim();
         let num_count = candidate
             .split([':', '/', ' '])
+            .map(|t| t.trim_end_matches('%'))
             .filter(|t| !t.is_empty() && t.parse::<f32>().is_ok())
             .count();
         if num_count >= 2 {
@@ -469,7 +525,7 @@ fn is_ratio_token(tok: &str) -> bool {
     !parts.is_empty()
         && parts
             .iter()
-            .all(|p| p.is_empty() || p.parse::<f32>().is_ok())
+            .all(|p| p.is_empty() || p.trim_end_matches('%').parse::<f32>().is_ok())
         && parts.iter().any(|p| !p.is_empty())
 }
 
@@ -486,7 +542,8 @@ fn parse_ratios(
     }
     let mut vals = Vec::new();
     for tok in part.split([':', '/', ' ']).filter(|t| !t.is_empty()) {
-        let v = tok.parse::<f32>().map_err(|_| {
+        let num_tok = tok.trim_end_matches('%');
+        let v = num_tok.parse::<f32>().map_err(|_| {
             SolventParseError::new(raw, format!("invalid mixture ratio token '{tok}'"))
         })?;
         if !v.is_finite() || v <= 0.0 {
@@ -564,7 +621,7 @@ pub const SOLVENT_CATALOG: &[SolventInfo] = &[
     SolventInfo { name: "2-propoxyethanol", smiles: "CCCOCCO", mp_c: Some(-90.0), bp_c: Some(151.0), aliases: &[] },
     SolventInfo { name: "2-isopropoxyethanol", smiles: "CC(C)OCCO", mp_c: Some(-60.0), bp_c: Some(141.0), aliases: &[] },
     SolventInfo { name: "2-butoxyethanol", smiles: "CCCCOCCO", mp_c: Some(-74.8), bp_c: Some(171.0), aliases: &["butyl cellosolve"] },
-    SolventInfo { name: "4-butoxyethanol", smiles: "CCOCCCCO", mp_c: None, bp_c: None, aliases: &[] },
+    SolventInfo { name: "4-ethoxy-1-butanol", smiles: "CCOCCCCO", mp_c: None, bp_c: None, aliases: &[] },
     SolventInfo { name: "3-methoxy-1-butanol", smiles: "COC(C)CCO", mp_c: Some(-85.0), bp_c: Some(161.0), aliases: &[] },
     SolventInfo { name: "1-tert-butoxy-2-propanol", smiles: "CC(O)COC(C)(C)C", mp_c: Some(-56.0), bp_c: Some(153.0), aliases: &["1-tert-butoxy2-propanol"] },
     SolventInfo { name: "2-phenoxyethanol", smiles: "OCCOc1ccccc1", mp_c: Some(14.0), bp_c: Some(247.0), aliases: &[] },
@@ -643,8 +700,8 @@ pub const SOLVENT_CATALOG: &[SolventInfo] = &[
     SolventInfo { name: "ethyl acetoacetate", smiles: "CCOC(=O)CC(C)=O", mp_c: Some(-45.0), bp_c: Some(180.8), aliases: &[] },
     SolventInfo { name: "methyl acetoacetate", smiles: "COC(=O)CC(C)=O", mp_c: Some(-80.0), bp_c: Some(171.7), aliases: &[] },
     SolventInfo { name: "ethyl benzoate", smiles: "CCOC(=O)c1ccccc1", mp_c: Some(-34.6), bp_c: Some(212.6), aliases: &[] },
-    SolventInfo { name: "dimethyl adipate", smiles: "COC(=O)CCCCC(=O)OC", mp_c: Some(8.0), bp_c: Some(229.0), aliases: &[] },
-    SolventInfo { name: "diethyl adipate", smiles: "CCOC(=O)CCCCC(=O)OCC", mp_c: Some(-19.8), bp_c: Some(251.0), aliases: &[] },
+    SolventInfo { name: "dimethyl adipate", smiles: "COC(=O)CCCC(=O)OC", mp_c: Some(8.0), bp_c: Some(229.0), aliases: &[] },
+    SolventInfo { name: "diethyl adipate", smiles: "CCOC(=O)CCCC(=O)OCC", mp_c: Some(-19.8), bp_c: Some(251.0), aliases: &[] },
     SolventInfo { name: "dibutyl oxalate", smiles: "CCCCOC(=O)C(=O)OCCCC", mp_c: Some(-29.6), bp_c: Some(245.5), aliases: &[] },
     SolventInfo { name: "triacetin", smiles: "CC(=O)OCC(COC(C)=O)OC(C)=O", mp_c: Some(3.0), bp_c: Some(258.0), aliases: &[] },
     SolventInfo { name: "isopropyl myristate", smiles: "CCCCCCCCCCCCCC(=O)OC(C)C", mp_c: Some(3.0), bp_c: Some(315.0), aliases: &[] },

@@ -296,11 +296,15 @@ impl Molecule {
     }
 
     /// Returns a new molecule with explicit hydrogen atoms folded into `implicit_hs`
-    /// (preserving isolated H atoms/ions and isotopes like `[2H]`).
+    /// (preserving isolated H atoms/ions and isotopes like `[2H]`, while maintaining
+    /// tetrahedral chirality parity and E/Z directional bond stereo).
     #[must_use]
     pub fn remove_explicit_hydrogens(&self) -> Self {
         let mut keep = vec![true; self.atoms.len()];
         let mut extra_h = vec![0_u8; self.atoms.len()];
+        let mut removed_h_ids: Vec<Vec<usize>> = vec![Vec::new(); self.atoms.len()];
+        // Track directional stereo on removed H bonds: `(heavy_atom, stereo_out_from_heavy)`
+        let mut removed_h_stereo: Vec<Option<BondStereo>> = vec![None; self.atoms.len()];
 
         for (idx, atom) in self.atoms.iter().enumerate() {
             if atom.element == Element::H
@@ -314,6 +318,16 @@ impl Molecule {
                 {
                     keep[idx] = false;
                     extra_h[nbr] = extra_h[nbr].saturating_add(1);
+                    removed_h_ids[nbr].push(idx);
+                    let b = &self.bonds[b_idx];
+                    if matches!(b.stereo, BondStereo::Up | BondStereo::Down) {
+                        let out_stereo = if b.u == nbr {
+                            b.stereo
+                        } else {
+                            flip_directional(b.stereo)
+                        };
+                        removed_h_stereo[nbr] = Some(out_stereo);
+                    }
                 }
             }
         }
@@ -326,7 +340,28 @@ impl Molecule {
                 cloned.implicit_hs = cloned.implicit_hs.saturating_add(extra_h[old_idx]);
                 if let Some(exp) = cloned.explicit_hs {
                     cloned.explicit_hs = Some(exp.saturating_add(extra_h[old_idx]));
+                } else if cloned.is_aromatic && extra_h[old_idx] > 0 {
+                    // Explicit `[H]` on an aromatic atom (e.g. `c1ccn([H])c1`) specifies its H count.
+                    cloned.explicit_hs = Some(extra_h[old_idx]);
                 }
+
+                // If a single explicit H was folded from a chiral center, update canonical
+                // sorted-ID chirality parity for moving `h_id` to sentinel `usize::MAX`.
+                if cloned.chirality != Chirality::None && removed_h_ids[old_idx].len() == 1 {
+                    let h_id = removed_h_ids[old_idx][0];
+                    let greater_kept = self.adj[old_idx]
+                        .iter()
+                        .filter(|&&(nbr, _)| keep[nbr] && nbr > h_id)
+                        .count();
+                    if greater_kept % 2 == 1 {
+                        cloned.chirality = match cloned.chirality {
+                            Chirality::Cw => Chirality::Ccw,
+                            Chirality::Ccw => Chirality::Cw,
+                            Chirality::None => Chirality::None,
+                        };
+                    }
+                }
+
                 let new_idx = out.add_atom(cloned);
                 old_to_new[old_idx] = Some(new_idx);
             }
@@ -337,6 +372,39 @@ impl Molecule {
                 nb.u = nu;
                 nb.v = nv;
                 let _ = out.add_bond(nb);
+            }
+        }
+
+        // Transfer E/Z directional stereo from removed `[H]` bonds to the remaining single-bond
+        // substituent on the same double-bond endpoint (with opposite direction).
+        for (old_idx, maybe_dir) in removed_h_stereo.iter().enumerate() {
+            let Some(h_dir_out) = *maybe_dir else {
+                continue;
+            };
+            let Some(new_u) = old_to_new[old_idx] else {
+                continue;
+            };
+            let has_double = out.adj[new_u]
+                .iter()
+                .any(|&(_, b_idx)| out.bonds[b_idx].order == BondOrder::Double);
+            if !has_double {
+                continue;
+            }
+            let single_bonds: Vec<usize> = out.adj[new_u]
+                .iter()
+                .filter(|&(_, b_idx)| out.bonds[*b_idx].order == BondOrder::Single)
+                .map(|&(_, b_idx)| b_idx)
+                .collect();
+            if single_bonds.len() == 1 {
+                let b_idx = single_bonds[0];
+                if out.bonds[b_idx].stereo == BondStereo::None {
+                    let opp_out = flip_directional(h_dir_out);
+                    out.bonds[b_idx].stereo = if out.bonds[b_idx].u == new_u {
+                        opp_out
+                    } else {
+                        flip_directional(opp_out)
+                    };
+                }
             }
         }
         out
@@ -369,5 +437,13 @@ impl Molecule {
             comps.push(comp);
         }
         comps
+    }
+}
+
+const fn flip_directional(s: BondStereo) -> BondStereo {
+    match s {
+        BondStereo::Up => BondStereo::Down,
+        BondStereo::Down => BondStereo::Up,
+        other => other,
     }
 }

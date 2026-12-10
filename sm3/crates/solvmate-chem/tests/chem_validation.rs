@@ -382,3 +382,136 @@ fn molfile_v2000_handles_utf8_v3000_nan_and_trimmed_lines_without_panicking() {
     let written = to_molfile_v2000(&mol, "line1\nline2");
     assert!(parse_molfile_v2000(&written).is_ok());
 }
+
+#[test]
+fn sprint2_kekulization_heteroaromatics_biaryls_radicals_and_hybridization() {
+    // C1: Kekule pyrrole, aromatic [nH] pyrrole, and explicit-[H] pyrrole must all match!
+    let p1 = parse_smiles("C1=CC=CN1").expect("kekule pyrrole");
+    let p2 = parse_smiles("c1cc[nH]c1").expect("aromatic pyrrole");
+    let p3 = parse_smiles("c1ccn([H])c1").expect("explicit-H aromatic pyrrole");
+    let p4 = parse_smiles("C1=CC=CN([H])1").expect("explicit-H kekule pyrrole");
+    assert_eq!(to_canonical_smiles(&p1), to_canonical_smiles(&p2));
+    assert_eq!(to_canonical_smiles(&p2), to_canonical_smiles(&p3));
+    assert_eq!(to_canonical_smiles(&p3), to_canonical_smiles(&p4));
+    assert!(to_canonical_smiles(&p1).contains("[nH]"));
+
+    // C1: V2000 roundtrip preserves aromaticity and H counts on 5-membered heteroaromatics
+    for (name, smi) in [
+        ("pyrrole", "c1cc[nH]c1"),
+        ("furan", "c1ccoc1"),
+        ("thiophene", "c1ccsc1"),
+        ("indole", "c1ccc2[nH]ccc2c1"),
+        ("caffeine (PubChem CID 2519, BigSolDB v2.2)", "Cn1c(=O)c2c(ncn2C)n(C)c1=O"),
+    ] {
+        let orig = parse_smiles(smi).expect(name);
+        let sdf = to_molfile_v2000(&orig, name);
+        let rt = parse_molfile_v2000(&sdf).expect("v2000 roundtrip");
+        assert_eq!(
+            to_canonical_smiles(&rt),
+            to_canonical_smiles(&orig),
+            "V2000 roundtrip broke {name}"
+        );
+        assert!(
+            (rt.molecular_weight() - orig.molecular_weight()).abs() < 1e-4,
+            "MW drift on V2000 roundtrip for {name}"
+        );
+    }
+
+    // H3: Unhyphenated biaryl matches explicit single-bond and Kekule biphenyl
+    let b1 = parse_smiles("c1ccccc1c2ccccc2").expect("unhyphenated biphenyl");
+    let b2 = parse_smiles("c1ccccc1-c2ccccc2").expect("hyphenated biphenyl");
+    let b3 = parse_smiles("C1=CC=CC=C1C2=CC=CC=C2").expect("kekule biphenyl");
+    assert_eq!(to_canonical_smiles(&b1), to_canonical_smiles(&b2));
+    assert_eq!(to_canonical_smiles(&b2), to_canonical_smiles(&b3));
+
+    // C4: Neutral radicals preserve bracketed H counts on canonicalization
+    assert_eq!(to_canonical_smiles(&parse_smiles("[CH3]").expect("methyl radical")), "[CH3]");
+    assert_eq!(to_canonical_smiles(&parse_smiles("[OH]").expect("hydroxyl radical")), "[OH]");
+
+    // H2: Sulfone & sulfoxide S hybridization must be Sp3 (not Sp / Sp2)
+    let sulfolane = parse_smiles("O=S1(=O)CCCC1").expect("sulfolane");
+    let s_atom = sulfolane.atoms.iter().find(|a| a.element == Element::S).expect("S");
+    assert_eq!(s_atom.hybridization, Hybridization::Sp3);
+
+    let dmso = parse_smiles("CS(C)=O").expect("dmso");
+    let dmso_s = dmso.atoms.iter().find(|a| a.element == Element::S).expect("S");
+    assert_eq!(dmso_s.hybridization, Hybridization::Sp3);
+
+    // H4: Isotope mod-16 collision fixed (`[16O]`)
+    assert_eq!(
+        to_canonical_smiles(&parse_smiles("[16O]CCO").expect("iso1")),
+        to_canonical_smiles(&parse_smiles("OCC[16O]").expect("iso2"))
+    );
+}
+
+#[test]
+fn sprint2_chirality_and_ez_stereo_permutation_invariance() {
+    // C2: Four equivalent representations of the exact same enantiomer must canonicalize identically
+    // AND produce bit-for-bit identical chirality node features!
+    let e1 = parse_smiles("F[C@H](Cl)Br").expect("e1");
+    let e2 = parse_smiles("Cl[C@@H](F)Br").expect("e2");
+    let e3 = parse_smiles("[C@@H](F)(Cl)Br").expect("e3");
+    let e4 = parse_smiles("[C@](F)(Cl)(Br)[H]").expect("e4");
+    let opp = parse_smiles("F[C@@H](Cl)Br").expect("opposite enantiomer");
+
+    let c1 = to_canonical_smiles(&e1);
+    assert_eq!(c1, to_canonical_smiles(&e2));
+    assert_eq!(c1, to_canonical_smiles(&e3));
+    assert_eq!(c1, to_canonical_smiles(&e4));
+    assert_ne!(c1, to_canonical_smiles(&opp));
+
+    let g1 = featurize_molecule(&e1);
+    let g2 = featurize_molecule(&e2);
+    // Find carbon atom in each and compare chirality feature slice [59..61]
+    let c_idx1 = e1.atoms.iter().position(|a| a.element == Element::C).expect("C1");
+    let c_idx2 = e2.atoms.iter().position(|a| a.element == Element::C).expect("C2");
+    assert_eq!(
+        &g1.node_features[c_idx1 * NODE_FEAT_DIM + 59..c_idx1 * NODE_FEAT_DIM + 61],
+        &g2.node_features[c_idx2 * NODE_FEAT_DIM + 59..c_idx2 * NODE_FEAT_DIM + 61]
+    );
+
+    // H1: E/Z stereochemistry preserved in canonical SMILES & permutation invariant!
+    // Fumaric acid (trans, PubChem CID 444972, BigSolDB v2.2) vs Maleic acid (cis, PubChem CID 444266, BigSolDB v2.2)
+    let fumaric = parse_smiles(r"O=C(O)/C=C/C(=O)O").expect("fumaric");
+    let maleic = parse_smiles(r"O=C(O)/C=C\C(=O)O").expect("maleic");
+    assert_ne!(to_canonical_smiles(&fumaric), to_canonical_smiles(&maleic));
+
+    let z1 = parse_smiles(r"F/C(Cl)=C/C").expect("z1");
+    let z2 = parse_smiles(r"Cl\C(F)=C/C").expect("z2");
+    assert_eq!(to_canonical_smiles(&z1), to_canonical_smiles(&z2));
+
+    // Explicit [H] E/Z preserved after hydrogen removal
+    let exp_h_trans = parse_smiles(r"[H]/C(C)=C(/[H])C").expect("exp_h_trans");
+    let plain_trans = parse_smiles(r"C/C=C/C").expect("plain_trans");
+    assert_eq!(to_canonical_smiles(&exp_h_trans), to_canonical_smiles(&plain_trans));
+}
+
+#[test]
+fn sprint2_solvent_catalog_and_mixture_parser_fixes() {
+    // H5: Adipates must have 4 CH2 carbons (CCCC), not 5 (pimelate)
+    let dm_ad = parse_solvent_entry("dimethyl adipate").expect("dimethyl adipate");
+    assert_eq!(
+        dm_ad.components[0].smiles,
+        to_canonical_smiles(&parse_smiles("COC(=O)CCCC(=O)OC").expect("adipate"))
+    );
+
+    // H6: SMILES mixtures with parens/`=`, catalog aliases with parens, ratio units, lowercase T
+    let dmso_mix = parse_solvent_entry("CS(C)=O / O 1:1").expect("dmso/water SMILES mix");
+    assert_eq!(dmso_mix.components.len(), 2);
+
+    let diglyme_mix =
+        parse_solvent_entry("bis(2-methoxyethyl)ether / water 1:1").expect("diglyme/water mix");
+    assert_eq!(diglyme_mix.components.len(), 2);
+
+    let vv = parse_solvent_entry("ethanol/water 70:30 v/v").expect("v/v");
+    assert!((vv.components[0].fraction - 0.7).abs() < 1e-4);
+
+    let pct = parse_solvent_entry("ethanol/water 70%/30%").expect("percent");
+    assert!((pct.components[0].fraction - 0.7).abs() < 1e-4);
+
+    let lower_t = parse_solvent_entry("ethanol (50c)").expect("lowercase parenthesized T");
+    assert!((lower_t.temp_c() - 50.0).abs() < 1e-4);
+
+    let colon_smi = parse_solvent_entry("c1:c:c:c:c:c:1").expect("colon aromatic smiles");
+    assert_eq!(colon_smi.components.len(), 1);
+}

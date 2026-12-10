@@ -3,8 +3,8 @@
 use std::f64::consts::PI;
 
 use solvmate_chem::{
-    Atom, Bond, BondOrder, BondStereo, Chirality, Element, Hybridization, Molecule, perceive,
-    parse_molfile_v2000, parse_smiles, to_canonical_smiles, to_molfile_v2000,
+    Atom, Bond, BondOrder, BondStereo, Chirality, Element, Hybridization, Molecule, kekulize,
+    parse_molfile_v2000, parse_smiles, perceive, to_canonical_smiles, to_molfile_v2000,
 };
 
 use crate::geometry::{
@@ -362,13 +362,16 @@ impl EditorState {
         }
         perceive(&mut mol);
 
-        // Perceive tetrahedral chirality from 2D wedge/hash bonds originating at sp3 centers (R25)
+        // Perceive tetrahedral chirality from 2D wedge/hash bonds originating at sp3 centers (R25).
+        // Stored in canonical ascending neighbor atom-ID order (with implicit H = usize::MAX)
+        // so `to_canonical_smiles()` is 100% invariant to bond drawing order.
         for center in 0..mol.num_atoms() {
             if mol.atoms[center].hybridization != Hybridization::Sp3 {
                 continue;
             }
             let deg = mol.degree(center);
-            if !(3..=4).contains(&deg) {
+            let has_single_h = deg == 3 && mol.atoms[center].implicit_hs == 1;
+            if deg != 4 && !has_single_h {
                 continue;
             }
             let mut stereo_bond: Option<(usize, f64)> = None;
@@ -389,24 +392,42 @@ impl EditorState {
                 }
             }
             if let Some((stereo_nbr, wedge_sign)) = stereo_bond {
-                let others: Vec<Vec2> = mol.adj[center]
+                let other_ids: Vec<usize> = mol.adj[center]
                     .iter()
                     .filter(|&&(nbr, _)| nbr != stereo_nbr)
-                    .map(|&(nbr, _)| self.atoms[nbr].pos)
+                    .map(|&(nbr, _)| nbr)
                     .collect();
-                if others.len() >= 2 {
-                    let p3 = if others.len() >= 3 {
-                        others[2]
-                    } else {
-                        self.atoms[stereo_nbr].pos
-                    };
-                    let cw = chiral_sign_from_2d(
+
+                if deg == 4 && other_ids.len() == 3 {
+                    // Viewer looks FROM `stereo_nbr` (n0) TOWARD `center`.
+                    // Wedge (+1) is in front of screen -> CW iff det(o0, o1, o2) > 0.
+                    let mut cw = chiral_sign_from_2d(
                         self.atoms[center].pos,
-                        others[0],
-                        others[1],
-                        p3,
+                        self.atoms[other_ids[0]].pos,
+                        self.atoms[other_ids[1]].pos,
+                        self.atoms[other_ids[2]].pos,
                         wedge_sign,
                     );
+                    let seq = [stereo_nbr, other_ids[0], other_ids[1], other_ids[2]];
+                    if is_odd_perm4(seq) {
+                        cw = !cw;
+                    }
+                    mol.atoms[center].chirality = if cw { Chirality::Cw } else { Chirality::Ccw };
+                } else if has_single_h && other_ids.len() == 2 {
+                    // Viewer looks FROM implicit `H` (n0 = usize::MAX) TOWARD `center`.
+                    // A wedged `stereo_nbr` (+1) pushes implicit H BEHIND the screen (-1),
+                    // reversing the viewing direction relative to screen-front CW!
+                    let mut cw = chiral_sign_from_2d(
+                        self.atoms[center].pos,
+                        self.atoms[other_ids[0]].pos,
+                        self.atoms[other_ids[1]].pos,
+                        self.atoms[stereo_nbr].pos,
+                        -wedge_sign,
+                    );
+                    let seq = [usize::MAX, other_ids[0], other_ids[1], stereo_nbr];
+                    if is_odd_perm4(seq) {
+                        cw = !cw;
+                    }
                     mol.atoms[center].chirality = if cw { Chirality::Cw } else { Chirality::Ccw };
                 }
             }
@@ -491,17 +512,18 @@ impl EditorState {
                 formal_charge: a.formal_charge,
             })
             .collect();
+        let kekule_orders = kekulize(mol);
         self.bonds = mol
             .bonds
             .iter()
-            .map(|b| Bond2D {
+            .enumerate()
+            .map(|(i, b)| Bond2D {
                 u: b.u,
                 v: b.v,
-                order: b.order,
+                order: kekule_orders.as_ref().map_or(b.order, |ko| ko[i]),
                 stereo: b.stereo,
             })
             .collect();
-        kekulize_aromatic_display_bonds(&mut self.bonds, self.atoms.len());
         self.selected = vec![false; self.atoms.len()];
         self.hover = HoverTarget::None;
         self.drag = DragState::None;
@@ -687,26 +709,38 @@ impl EditorState {
             }
             Tool::Atom(el) => {
                 // R14: click existing atom -> change element; empty -> place isolated atom
-                self.push_undo();
                 if let HoverTarget::Atom(a) = target {
+                    if self.atoms[a].element == el {
+                        return false;
+                    }
+                    self.push_undo();
                     self.atoms[a].element = el;
                 } else {
+                    self.push_undo();
                     self.add_atom(pos, el);
                 }
                 true
             }
             Tool::ChargePlus => {
                 if let HoverTarget::Atom(a) = target {
+                    let next = self.atoms[a].formal_charge.saturating_add(1).min(4);
+                    if next == self.atoms[a].formal_charge {
+                        return false;
+                    }
                     self.push_undo();
-                    self.atoms[a].formal_charge = (self.atoms[a].formal_charge + 1).min(4);
+                    self.atoms[a].formal_charge = next;
                     return true;
                 }
                 false
             }
             Tool::ChargeMinus => {
                 if let HoverTarget::Atom(a) = target {
+                    let next = self.atoms[a].formal_charge.saturating_sub(1).max(-4);
+                    if next == self.atoms[a].formal_charge {
+                        return false;
+                    }
                     self.push_undo();
-                    self.atoms[a].formal_charge = (self.atoms[a].formal_charge - 1).max(-4);
+                    self.atoms[a].formal_charge = next;
                     return true;
                 }
                 false
@@ -732,7 +766,6 @@ impl EditorState {
         match drag {
             DragState::BondFromAtom {
                 atom,
-                current,
                 moved,
                 ..
             } if atom < self.atoms.len() => {
@@ -741,12 +774,18 @@ impl EditorState {
                 self.push_undo();
                 if moved {
                     // R3: connect to snapped existing atom or create new carbon at 30°-snapped end
-                    if let Some(target_atom) = self.hit_atom_within(current, SNAP_RADIUS, Some(atom)) {
+                    if let Some(target_atom) = self.hit_atom_within(pos, SNAP_RADIUS, Some(atom)) {
                         self.add_or_update_bond(atom, target_atom, order, stereo);
                     } else {
-                        let end = snapped_bond_endpoint(start, current);
-                        let new_a = self.add_atom(end, Element::C);
-                        self.add_or_update_bond(atom, new_a, order, stereo);
+                        let end = snapped_bond_endpoint(start, pos);
+                        if let Some(existing) =
+                            self.hit_atom_within(end, SNAP_RADIUS * 0.75, Some(atom))
+                        {
+                            self.add_or_update_bond(atom, existing, order, stereo);
+                        } else {
+                            let new_a = self.add_atom(end, Element::C);
+                            self.add_or_update_bond(atom, new_a, order, stereo);
+                        }
                     }
                 } else {
                     // R4–R6 / R9: simple click on atom -> sprout at smart angle
@@ -764,20 +803,26 @@ impl EditorState {
             }
             DragState::BondFromEmpty {
                 origin,
-                current,
                 moved,
+                ..
             } => {
                 // R2 / R3: click empty canvas -> C-C at -30°; drag -> snapped bond
                 let (order, stereo) = self.current_bond_style();
                 self.push_undo();
                 let a = self.add_atom(origin, Element::C);
                 if moved {
-                    if let Some(existing) = self.hit_atom_within(current, SNAP_RADIUS, Some(a)) {
+                    if let Some(existing) = self.hit_atom_within(pos, SNAP_RADIUS, Some(a)) {
                         self.add_or_update_bond(a, existing, order, stereo);
                     } else {
-                        let end = snapped_bond_endpoint(origin, current);
-                        let b = self.add_atom(end, Element::C);
-                        self.add_or_update_bond(a, b, order, stereo);
+                        let end = snapped_bond_endpoint(origin, pos);
+                        if let Some(existing) =
+                            self.hit_atom_within(end, SNAP_RADIUS * 0.75, Some(a))
+                        {
+                            self.add_or_update_bond(a, existing, order, stereo);
+                        } else {
+                            let b = self.add_atom(end, Element::C);
+                            self.add_or_update_bond(a, b, order, stereo);
+                        }
                     }
                 } else {
                     let end = origin.add(Vec2::from_angle(-PI / 6.0).scale(BOND_LEN));
@@ -787,12 +832,12 @@ impl EditorState {
                 self.hover = self.hit_test(pos);
                 true
             }
-            DragState::BoxSelect { origin, current } => {
+            DragState::BoxSelect { origin, .. } => {
                 // R18: select all atoms inside the marquee rectangle
-                let min_x = origin.x.min(current.x);
-                let max_x = origin.x.max(current.x);
-                let min_y = origin.y.min(current.y);
-                let max_y = origin.y.max(current.y);
+                let min_x = origin.x.min(pos.x);
+                let max_x = origin.x.max(pos.x);
+                let min_y = origin.y.min(pos.y);
+                let max_y = origin.y.max(pos.y);
                 for (i, a) in self.atoms.iter().enumerate() {
                     if a.pos.x >= min_x && a.pos.x <= max_x && a.pos.y >= min_y && a.pos.y <= max_y
                     {
@@ -856,13 +901,21 @@ impl EditorState {
                     return false;
                 }
                 if ch == '+' {
+                    let next = self.atoms[a].formal_charge.saturating_add(1).min(4);
+                    if next == self.atoms[a].formal_charge {
+                        return false;
+                    }
                     self.push_undo();
-                    self.atoms[a].formal_charge = (self.atoms[a].formal_charge + 1).min(4);
+                    self.atoms[a].formal_charge = next;
                     return true;
                 }
                 if ch == '-' {
+                    let next = self.atoms[a].formal_charge.saturating_sub(1).max(-4);
+                    if next == self.atoms[a].formal_charge {
+                        return false;
+                    }
                     self.push_undo();
-                    self.atoms[a].formal_charge = (self.atoms[a].formal_charge - 1).max(-4);
+                    self.atoms[a].formal_charge = next;
                     return true;
                 }
                 let elem = match ch.to_ascii_lowercase() {
@@ -879,6 +932,9 @@ impl EditorState {
                     _ => None,
                 };
                 if let Some(el) = elem {
+                    if self.atoms[a].element == el {
+                        return false;
+                    }
                     self.push_undo();
                     self.atoms[a].element = el;
                     return true;
@@ -930,14 +986,27 @@ impl EditorState {
             }
         }
 
+        // When fusing Benzene onto a non-aromatic single bond whose endpoints have no existing
+        // double bonds (e.g. cyclohexane -> tetralin, cyclopentane -> indane, acyclic C-C),
+        // upgrade the fused edge `i = 0` to Double so the new 6-ring gets 3 alternating double bonds.
+        if tpl.is_benzene() && n == 6 {
+            let u0 = ring_atom_ids[0];
+            let v0 = ring_atom_ids[1];
+            if let Some(b0) = self.find_bond(u0, v0)
+                && self.bonds[b0].order == BondOrder::Single
+                && !self.atom_has_double_bond(u0)
+                && !self.atom_has_double_bond(v0)
+            {
+                self.bonds[b0].order = BondOrder::Double;
+            }
+        }
+
         for i in 0..n {
             let u = ring_atom_ids[i];
             let v = ring_atom_ids[(i + 1) % n];
             if self.find_bond(u, v).is_some() {
                 continue;
             }
-            // Even edges (0, 2, 4) give valid Kekulé benzene both standalone and when fused
-            // onto either a single or double bond of an existing benzene ring (e.g. naphthalene).
             let order = if tpl.is_benzene()
                 && i.is_multiple_of(2)
                 && !self.atom_has_double_bond(u)
@@ -949,6 +1018,7 @@ impl EditorState {
             };
             self.add_or_update_bond(u, v, order, BondStereo::None);
         }
+        self.hover = self.hit_test(cursor);
     }
 
     // --- Graph mutation helpers ---
@@ -1015,6 +1085,7 @@ impl EditorState {
             self.push_undo();
             self.bonds.remove(b_idx);
             self.hover = HoverTarget::None;
+            self.drag = DragState::None;
         }
     }
 
@@ -1056,6 +1127,7 @@ impl EditorState {
         self.bonds = new_bonds;
         self.selected = vec![false; self.atoms.len()];
         self.hover = HoverTarget::None;
+        self.drag = DragState::None;
     }
 
     fn sprout_angle_for_atom(&self, a: usize) -> f64 {
@@ -1172,35 +1244,15 @@ fn rescale_and_center(mol: &Molecule, coords: &mut [Vec2]) {
     }
 }
 
-/// Converts `BondOrder::Aromatic` bonds into clean alternating Kekulé `Single`/`Double` bonds
-/// for crisp 2D skeletal display (greedy maximum matching on aromatic subgraphs).
-fn kekulize_aromatic_display_bonds(bonds: &mut [Bond2D], num_atoms: usize) {
-    let aro_indices: Vec<usize> = bonds
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| b.order == BondOrder::Aromatic)
-        .map(|(i, _)| i)
-        .collect();
-    if aro_indices.is_empty() {
-        return;
-    }
-    let mut used = vec![false; num_atoms];
-    // Mark atoms already participating in an exocyclic double bond (e.g. pyridone C=O) as used
-    for b in bonds.iter() {
-        if matches!(b.order, BondOrder::Double | BondOrder::Triple) {
-            used[b.u] = true;
-            used[b.v] = true;
+/// Returns `true` if sorting a 4-element atom-ID list into ascending order requires an odd number of swaps.
+fn is_odd_perm4(seq: [usize; 4]) -> bool {
+    let mut inv = 0_usize;
+    for i in 0..4 {
+        for j in (i + 1)..4 {
+            if seq[i] > seq[j] {
+                inv += 1;
+            }
         }
     }
-    for &b_idx in &aro_indices {
-        let u = bonds[b_idx].u;
-        let v = bonds[b_idx].v;
-        if !used[u] && !used[v] {
-            bonds[b_idx].order = BondOrder::Double;
-            used[u] = true;
-            used[v] = true;
-        } else {
-            bonds[b_idx].order = BondOrder::Single;
-        }
-    }
+    inv % 2 == 1
 }

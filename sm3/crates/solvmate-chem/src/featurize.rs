@@ -2,6 +2,7 @@
 
 use crate::element::Element;
 use crate::mol::{BondOrder, BondStereo, Chirality, Hybridization, Molecule};
+use crate::smiles::{IMPLICIT_H_SENTINEL, canonical_atom_ranks, flip_chirality, is_odd_permutation};
 
 /// Element vocabulary for one-hot node encoding (last bucket is dedicated `Other`/OOV).
 const ATOM_VOCAB: [Element; 20] = [
@@ -82,9 +83,16 @@ impl MolGraph {
 /// Never panics on rare elements, unusual charges/valences, or single-atom molecules
 /// (such as water `O` or ions `[Na+]`, which simply have 0 edges).
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn featurize_molecule(mol: &Molecule) -> MolGraph {
     let num_nodes = mol.num_atoms();
     let num_directed_edges = mol.num_bonds() * 2;
+    let has_chiral = mol.atoms.iter().any(|a| a.chirality != Chirality::None);
+    let ranks = if has_chiral {
+        canonical_atom_ranks(mol)
+    } else {
+        Vec::new()
+    };
 
     let mut node_features = vec![0.0_f32; num_nodes * NODE_FEAT_DIM];
     for (idx, atom) in mol.atoms.iter().enumerate() {
@@ -146,9 +154,14 @@ pub fn featurize_molecule(mol: &Molecule) -> MolGraph {
         row[off + 3] = f32::from(u8::from(atom.is_hbond_acceptor));
         off += 4;
 
-        // 8. Chirality (2)
-        row[off] = f32::from(u8::from(matches!(atom.chirality, Chirality::Cw)));
-        row[off + 1] = f32::from(u8::from(matches!(atom.chirality, Chirality::Ccw)));
+        // 8. Chirality (2) — normalized into permutation-invariant canonical-rank order!
+        let canon_chiral = if atom.chirality == Chirality::None {
+            Chirality::None
+        } else {
+            canonical_chirality_for_node(mol, &ranks, idx)
+        };
+        row[off] = f32::from(u8::from(matches!(canon_chiral, Chirality::Cw)));
+        row[off + 1] = f32::from(u8::from(matches!(canon_chiral, Chirality::Ccw)));
         off += 2;
 
         // 9. Ring sizes 3..=8 (6)
@@ -201,5 +214,44 @@ pub fn featurize_molecule(mol: &Molecule) -> MolGraph {
         edge_src,
         edge_dst,
         edge_features,
+    }
+}
+
+/// Converts atom `idx`'s sorted-ID chirality into a permutation-invariant canonical-rank frame.
+/// Returns `Chirality::None` if two neighbors share identical canonical rank (achiral).
+fn canonical_chirality_for_node(mol: &Molecule, ranks: &[usize], idx: usize) -> Chirality {
+    let raw = mol.atoms[idx].chirality;
+    if raw == Chirality::None {
+        return Chirality::None;
+    }
+    let mut nbr_ids: Vec<usize> = mol.adj[idx].iter().map(|&(nbr, _)| nbr).collect();
+    if mol.atoms[idx].implicit_hs == 1 {
+        nbr_ids.push(IMPLICIT_H_SENTINEL);
+    }
+    if nbr_ids.len() != 4 {
+        return raw;
+    }
+    nbr_ids.sort_unstable();
+    let nbr_ranks: Vec<usize> = nbr_ids
+        .iter()
+        .map(|&id| {
+            if id == IMPLICIT_H_SENTINEL {
+                usize::MAX
+            } else {
+                ranks[id]
+            }
+        })
+        .collect();
+    for i in 0..4 {
+        for j in (i + 1)..4 {
+            if nbr_ranks[i] == nbr_ranks[j] {
+                return Chirality::None;
+            }
+        }
+    }
+    if is_odd_permutation(&nbr_ranks) {
+        flip_chirality(raw)
+    } else {
+        raw
     }
 }

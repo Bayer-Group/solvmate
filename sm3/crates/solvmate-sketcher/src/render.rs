@@ -223,7 +223,8 @@ pub fn render(state: &EditorState) -> Vec<DrawCmd> {
                     let to_center = centroid.sub(mid);
                     let sign = if to_center.dot(perp) >= 0.0 { 1.0 } else { -1.0 };
                     let off = perp.scale(sign * 5.0);
-                    let inset = (len * 0.14).max(3.0);
+                    let trimmed_len = p1.dist(p2);
+                    let inset = (len * 0.14).max(3.0).min((trimmed_len * 0.25).max(0.0));
                     let q1 = p1.add(dir.scale(inset)).add(off);
                     let q2 = p2.sub(dir.scale(inset)).add(off);
                     cmds.push(DrawCmd::Line {

@@ -335,5 +335,72 @@ fn r25_to_r27_chiral_export_v2000_roundtrip_and_smiles_2d_layout() {
         assert!(laid.atoms().iter().all(|a| a.pos.x.is_finite() && a.pos.y.is_finite()));
         let cmds = render(&laid);
         assert!(!cmds.is_empty(), "empty render output for {name}");
+        // Verify full SMILES roundtrip (heteroaromatics, caffeine, indole, sulfonamides!)
+        assert_eq!(
+            laid.to_smiles(),
+            to_canonical_smiles(&orig),
+            "SMILES roundtrip mismatch after 2D layout for {name}"
+        );
     }
+}
+
+#[test]
+fn sprint2_sketcher_benzene_fusion_chiral_invariance_and_heteroaromatics() {
+    // C5: Fusing Benzene onto Cyclohexane (non-aromatic single bond) must yield aromatic Tetralin!
+    let mut ed = EditorState::new();
+    ed.set_tool(Tool::Ring(RingTemplate::Cyclohexane));
+    click(&mut ed, Vec2::new(0.0, 0.0));
+    let b0 = ed.bonds()[0];
+    let mid = ed.atoms()[b0.u].pos.add(ed.atoms()[b0.v].pos).scale(0.5);
+    let out_pos = mid.add(Vec2::new(30.0, 0.0));
+    ed.set_tool(Tool::Ring(RingTemplate::Benzene));
+    ed.handle(InputEvent::PointerMove { pos: mid });
+    click(&mut ed, mid);
+    let _ = out_pos;
+    let tetralin_expected = to_canonical_smiles(&parse_smiles("c1ccc2c(c1)CCCC2").expect("tetralin"));
+    assert_eq!(
+        ed.to_smiles(),
+        tetralin_expected,
+        "Benzene fused onto Cyclohexane must yield aromatic tetralin"
+    );
+
+    // C1: Heteroaromatic SMILES roundtrip through 2D sketcher (furan, thiophene, pyrrole, indole)
+    for smi in ["o1cccc1", "s1cccc1", "[nH]1cccc1", "c1ccc2[nH]ccc2c1"] {
+        let mut s = EditorState::new();
+        s.load_smiles(smi).expect("load heteroaromatic");
+        assert_eq!(
+            s.to_smiles(),
+            to_canonical_smiles(&parse_smiles(smi).expect("orig")),
+            "heteroaromatic roundtrip failed for {smi}"
+        );
+    }
+
+    // C2: Drawing the exact same 2D chiral center in two different bond-drawing orders must yield
+    // the EXACT SAME canonical SMILES!
+    let build_chiral = |first_pos: Vec2, first_key: char, second_pos: Vec2, second_key: char| {
+        let mut e = EditorState::new();
+        e.set_tool(Tool::Atom(Element::C));
+        click(&mut e, Vec2::new(0.0, 0.0));
+        e.set_tool(Tool::Bond(BondOrder::Single));
+        drag(&mut e, Vec2::new(0.0, 0.0), first_pos);
+        drag(&mut e, Vec2::new(0.0, 0.0), second_pos);
+        e.set_tool(Tool::StereoBond(BondStereo::Wedge));
+        drag(&mut e, Vec2::new(0.0, 0.0), Vec2::new(20.0, 35.0)); // N wedged
+        for (idx, ch) in [(1, first_key), (2, second_key), (3, 'n')] {
+            let p = e.atoms()[idx].pos;
+            e.handle(InputEvent::PointerMove { pos: p });
+            e.handle(InputEvent::KeyDown {
+                key: Key::Char(ch),
+                ctrl: false,
+                shift: false,
+            });
+        }
+        e.to_smiles()
+    };
+    let smi_a = build_chiral(Vec2::new(-40.0, 0.0), 'f', Vec2::new(20.0, -35.0), 'o');
+    let smi_b = build_chiral(Vec2::new(20.0, -35.0), 'o', Vec2::new(-40.0, 0.0), 'f');
+    assert_eq!(
+        smi_a, smi_b,
+        "2D chiral center SMILES must be invariant to bond drawing order"
+    );
 }

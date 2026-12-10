@@ -50,10 +50,14 @@ impl PendingBond {
     }
 }
 
+/// Sentinel neighbor ID representing a bracketed implicit hydrogen in tetrahedral chirality.
+pub(crate) const IMPLICIT_H_SENTINEL: usize = usize::MAX;
+
 #[derive(Debug, Clone, Copy)]
 struct RingOpen {
     atom: usize,
     bond: PendingBond,
+    nbr_slot: usize,
 }
 
 /// Parses an `OpenSMILES` string into a perceived [`Molecule`].
@@ -84,6 +88,7 @@ pub fn parse_smiles_raw(input: &str) -> Result<Molecule, SmilesError> {
     let bytes = trimmed.as_bytes();
     let mut pos = 0_usize;
     let mut mol = Molecule::new();
+    let mut parse_nbrs: Vec<Vec<usize>> = Vec::new();
     let mut branch_stack: Vec<Option<usize>> = Vec::new();
     let mut current: Option<usize> = None;
     let mut pending = PendingBond::empty();
@@ -170,23 +175,37 @@ pub fn parse_smiles_raw(input: &str) -> Result<Molecule, SmilesError> {
                     }
                     let merged = merge_ring_bonds(open.bond, bond_spec, pos)?;
                     add_smiles_bond(&mut mol, open.atom, atom_idx, merged, pos)?;
+                    parse_nbrs[open.atom][open.nbr_slot] = atom_idx;
+                    parse_nbrs[atom_idx].push(open.atom);
                 } else {
+                    let nbr_slot = parse_nbrs[atom_idx].len();
+                    parse_nbrs[atom_idx].push(0);
                     rings.insert(
                         ring_num,
                         RingOpen {
                             atom: atom_idx,
                             bond: bond_spec,
+                            nbr_slot,
                         },
                     );
                 }
             }
             b'[' => {
                 let atom = parse_bracket_atom(bytes, &mut pos)?;
+                let has_chiral_h =
+                    atom.chirality != Chirality::None && atom.explicit_hs == Some(1);
                 let new_idx = mol.add_atom(atom);
+                parse_nbrs.push(Vec::new());
                 if let Some(prev) = current {
                     add_smiles_bond(&mut mol, prev, new_idx, pending, pos)?;
+                    parse_nbrs[prev].push(new_idx);
+                    parse_nbrs[new_idx].push(prev);
                 } else if pending.is_specified() {
                     return Err(SmilesError::new(pos, "leading bond before first atom"));
+                }
+                if has_chiral_h {
+                    // OpenSMILES §3.9: bracket H sits immediately after parent (or first if root).
+                    parse_nbrs[new_idx].push(IMPLICIT_H_SENTINEL);
                 }
                 pending = PendingBond::empty();
                 current = Some(new_idx);
@@ -194,8 +213,11 @@ pub fn parse_smiles_raw(input: &str) -> Result<Molecule, SmilesError> {
             _ => {
                 let atom = parse_organic_atom(bytes, &mut pos)?;
                 let new_idx = mol.add_atom(atom);
+                parse_nbrs.push(Vec::new());
                 if let Some(prev) = current {
                     add_smiles_bond(&mut mol, prev, new_idx, pending, pos)?;
+                    parse_nbrs[prev].push(new_idx);
+                    parse_nbrs[new_idx].push(prev);
                 } else if pending.is_specified() {
                     return Err(SmilesError::new(pos, "leading bond before first atom"));
                 }
@@ -218,7 +240,37 @@ pub fn parse_smiles_raw(input: &str) -> Result<Molecule, SmilesError> {
         return Err(SmilesError::new(0, "SMILES contains no atoms"));
     }
 
+    // Canonicalize every parsed tetrahedral chirality flag from input OpenSMILES neighbor order
+    // into ascending neighbor atom-ID order (with `IMPLICIT_H_SENTINEL` = `usize::MAX`).
+    for (u, nbrs) in parse_nbrs.iter().enumerate() {
+        if mol.atoms[u].chirality != Chirality::None && nbrs.len() == 4 && is_odd_permutation(nbrs)
+        {
+            mol.atoms[u].chirality = flip_chirality(mol.atoms[u].chirality);
+        }
+    }
+
     Ok(mol)
+}
+
+/// Returns `true` if sorting `seq` into strictly ascending order requires an odd number of swaps.
+pub(crate) fn is_odd_permutation(seq: &[usize]) -> bool {
+    let mut inversions = 0_usize;
+    for i in 0..seq.len() {
+        for j in (i + 1)..seq.len() {
+            if seq[i] > seq[j] {
+                inversions += 1;
+            }
+        }
+    }
+    inversions % 2 == 1
+}
+
+pub(crate) const fn flip_chirality(c: Chirality) -> Chirality {
+    match c {
+        Chirality::Cw => Chirality::Ccw,
+        Chirality::Ccw => Chirality::Cw,
+        Chirality::None => Chirality::None,
+    }
 }
 
 fn parse_ring_number(bytes: &[u8], pos: &mut usize) -> Result<u16, SmilesError> {
@@ -524,31 +576,30 @@ pub fn to_canonical_smiles(mol: &Molecule) -> String {
     comp_smiles.join(".")
 }
 
+/// Initial Morgan atom invariant key (element, degree, Hs, charge, rings, aromaticity, isotope, atom class).
+type AtomInvariant = (u8, usize, u8, i8, u8, bool, u16, u16);
+
 /// Computes deterministic symmetry-refined atom ranks (Weininger-style partition refinement).
-fn canonical_atom_ranks(mol: &Molecule) -> Vec<usize> {
+pub(crate) fn canonical_atom_ranks(mol: &Molecule) -> Vec<usize> {
     let n = mol.num_atoms();
-    let mut invs: Vec<u64> = (0..n)
+    let invs: Vec<AtomInvariant> = (0..n)
         .map(|i| {
             let a = &mol.atoms[i];
-            let deg = u64::try_from(mol.degree(i)).unwrap_or(0);
-            let z = u64::from(a.element.atomic_number());
-            let chg = u64::from(a.formal_charge.wrapping_add(16).cast_unsigned());
-            let hs = u64::from(a.implicit_hs);
-            let aro = u64::from(a.is_aromatic);
-            let ring = u64::from(a.ring_sizes_mask);
-            let iso = u64::from(a.isotope.unwrap_or(0));
-            (z << 40)
-                | (deg << 32)
-                | (hs << 24)
-                | (chg << 16)
-                | (ring << 8)
-                | (aro << 4)
-                | (iso & 0xF)
+            (
+                a.element.atomic_number(),
+                mol.degree(i),
+                a.implicit_hs,
+                a.formal_charge,
+                a.ring_sizes_mask,
+                a.is_aromatic,
+                a.isotope.unwrap_or(0),
+                a.atom_class.unwrap_or(0),
+            )
         })
         .collect();
 
     let mut ranks = compress_ranks(&invs);
-    for _ in 0..n.min(16) {
+    for _ in 0..n.min(64) {
         let prev_classes = ranks.iter().copied().max().unwrap_or(0);
         let keys: Vec<(usize, Vec<(u8, usize)>)> = (0..n)
             .map(|i| {
@@ -571,7 +622,6 @@ fn canonical_atom_ranks(mol: &Molecule) -> Vec<usize> {
             }
             next_ranks[order[idx]] = cur;
         }
-        invs.clear();
         let new_classes = cur;
         ranks = next_ranks;
         if new_classes == prev_classes || new_classes + 1 == n {
@@ -581,10 +631,10 @@ fn canonical_atom_ranks(mol: &Molecule) -> Vec<usize> {
     ranks
 }
 
-fn compress_ranks(invs: &[u64]) -> Vec<usize> {
+fn compress_ranks<T: Ord>(invs: &[T]) -> Vec<usize> {
     let n = invs.len();
     let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by_key(|&i| invs[i]);
+    order.sort_by(|&a, &b| invs[a].cmp(&invs[b]));
     let mut ranks = vec![0_usize; n];
     let mut cur = 0_usize;
     for idx in 0..n {
@@ -662,43 +712,204 @@ fn component_to_smiles(mol: &Molecule, comp: &[usize], ranks: &[usize]) -> Strin
         &mut in_stack,
     );
 
-    // Step 2: Assign ring closure numbers to back-edges.
-    let mut ring_opens: Vec<Vec<(u16, usize)>> = vec![Vec::new(); n];
-    let mut ring_closes: Vec<Vec<u16>> = vec![Vec::new(); n];
-    for (idx, &(anc, desc, b_idx)) in back_edges.iter().enumerate() {
-        let num = u16::try_from(idx + 1).unwrap_or(99);
-        ring_opens[anc].push((num, b_idx));
-        ring_closes[desc].push(num);
+    // Step 2: Assign back-edges to ancestor/descendant with ring-digit recycling during emit.
+    // Store `(partner_atom, bond_idx, edge_id)` on each endpoint.
+    let mut ring_opens: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); n];
+    let mut ring_closes: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    for (edge_id, &(anc, desc, b_idx)) in back_edges.iter().enumerate() {
+        ring_opens[anc].push((desc, b_idx, edge_id));
+        ring_closes[desc].push((anc, edge_id));
     }
 
-    // Step 3: Emit SMILES string along the spanning tree.
+    // Step 3: Assign canonical `/` and `\` directional bonds for perceived Cis/Trans double bonds.
+    let dir_bonds = assign_canonical_ez_directions(mol, comp, ranks, &parent);
+
+    // Step 4: Emit SMILES string along the spanning tree with recycled ring digits `1..=99`.
+    let mut active_ring_nums: Vec<Option<u16>> = vec![None; back_edges.len()];
+    let mut used_digits = [false; 100];
     let mut out = String::new();
     emit_smiles_node(
         mol,
         start,
+        &parent,
         &tree_children,
         &ring_opens,
         &ring_closes,
+        &dir_bonds,
+        &mut active_ring_nums,
+        &mut used_digits,
         &mut out,
     );
     out
 }
 
+/// Assigns canonical `/` (`Up`) and `\` (`Down`) stereo onto single bonds flanking every
+/// perceived `Cis`/`Trans` double bond in `comp`, oriented along `bond.u -> bond.v`.
+fn assign_canonical_ez_directions(
+    mol: &Molecule,
+    comp: &[usize],
+    ranks: &[usize],
+    parent: &[Option<usize>],
+) -> HashMap<usize, BondStereo> {
+    let mut dir_map: HashMap<usize, BondStereo> = HashMap::new();
+    let in_comp = |a: usize| comp.binary_search(&a).is_ok();
+
+    let mut stereo_doubles: Vec<usize> = mol
+        .bonds
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| {
+            b.order == BondOrder::Double
+                && !b.is_in_ring
+                && matches!(b.stereo, BondStereo::Cis | BondStereo::Trans)
+                && in_comp(b.u)
+        })
+        .map(|(idx, _)| idx)
+        .collect();
+    // Deterministic processing order by canonical endpoint ranks
+    stereo_doubles.sort_by_key(|&b_idx| {
+        let b = &mol.bonds[b_idx];
+        (ranks[b.u].min(ranks[b.v]), ranks[b.u].max(ranks[b.v]))
+    });
+
+    for b_idx in stereo_doubles {
+        let bond = &mol.bonds[b_idx];
+        let is_cis = bond.stereo == BondStereo::Cis;
+        // Order endpoints deterministically so `u` is the earlier/lower-rank side
+        let (u, v) = if parent[bond.v] == Some(bond.u) {
+            (bond.u, bond.v)
+        } else if parent[bond.u] == Some(bond.v) {
+            (bond.v, bond.u)
+        } else if ranks[bond.u] <= ranks[bond.v] {
+            (bond.u, bond.v)
+        } else {
+            (bond.v, bond.u)
+        };
+
+        let Some((ref_u, bu)) = highest_rank_single_nbr(mol, ranks, u, v) else {
+            continue;
+        };
+        let Some((_ref_v, bv)) = highest_rank_single_nbr(mol, ranks, v, u) else {
+            continue;
+        };
+
+        let existing_u = dir_map.get(&bu).map(|&s| {
+            let raw_up = s == BondStereo::Up;
+            if mol.bonds[bu].u == u { raw_up } else { !raw_up }
+        });
+        let existing_v = dir_map.get(&bv).map(|&s| {
+            let raw_up = s == BondStereo::Up;
+            if mol.bonds[bv].u == v { raw_up } else { !raw_up }
+        });
+
+        let (du, dv) = match (existing_u, existing_v) {
+            (Some(du), _) => (du, if is_cis { du } else { !du }),
+            (None, Some(dv)) => (if is_cis { dv } else { !dv }, dv),
+            (None, None) => {
+                // Choose outgoing `u -> ref_u` so the emitted symbol along DFS (`parent -> child`) is `/`.
+                let du = parent[u] != Some(ref_u);
+                let dv = if is_cis { du } else { !du };
+                (du, dv)
+            }
+        };
+
+        dir_map.entry(bu).or_insert_with(|| {
+            let b = &mol.bonds[bu];
+            let up_uv = if b.u == u { du } else { !du };
+            if up_uv { BondStereo::Up } else { BondStereo::Down }
+        });
+        dir_map.entry(bv).or_insert_with(|| {
+            let b = &mol.bonds[bv];
+            let up_uv = if b.u == v { dv } else { !dv };
+            if up_uv { BondStereo::Up } else { BondStereo::Down }
+        });
+    }
+
+    dir_map
+}
+
+fn highest_rank_single_nbr(
+    mol: &Molecule,
+    ranks: &[usize],
+    center: usize,
+    other: usize,
+) -> Option<(usize, usize)> {
+    let subs: Vec<(usize, usize)> = mol.adj[center]
+        .iter()
+        .copied()
+        .filter(|&(nbr, _)| nbr != other)
+        .collect();
+    match subs.len() {
+        1 => Some(subs[0]),
+        2 => match ranks[subs[0].0].cmp(&ranks[subs[1].0]) {
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(subs[0]),
+            std::cmp::Ordering::Less => Some(subs[1]),
+        },
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_smiles_node(
     mol: &Molecule,
     u: usize,
+    parent: &[Option<usize>],
     tree_children: &[Vec<(usize, usize)>],
-    ring_opens: &[Vec<(u16, usize)>],
-    ring_closes: &[Vec<u16>],
+    ring_opens: &[Vec<(usize, usize, usize)>],
+    ring_closes: &[Vec<(usize, usize)>],
+    dir_bonds: &HashMap<usize, BondStereo>,
+    active_ring_nums: &mut [Option<u16>],
+    used_digits: &mut [bool; 100],
     out: &mut String,
 ) {
-    format_atom(mol, u, out);
+    // Compute exact emitted OpenSMILES neighbor order for tetrahedral chirality parity:
+    //   [parent?, IMPLICIT_H (if implicit_hs == 1)?, ring_closes..., ring_opens..., children...]
+    let emitted_chirality = if mol.atoms[u].chirality == Chirality::None {
+        Chirality::None
+    } else {
+        let mut emitted_nbrs = Vec::with_capacity(4);
+        if let Some(p) = parent[u] {
+            emitted_nbrs.push(p);
+        }
+        if mol.atoms[u].implicit_hs == 1 {
+            emitted_nbrs.push(IMPLICIT_H_SENTINEL);
+        }
+        for &(partner, _) in &ring_closes[u] {
+            emitted_nbrs.push(partner);
+        }
+        for &(partner, _, _) in &ring_opens[u] {
+            emitted_nbrs.push(partner);
+        }
+        for &(child, _) in &tree_children[u] {
+            emitted_nbrs.push(child);
+        }
+        if emitted_nbrs.len() == 4 && is_odd_permutation(&emitted_nbrs) {
+            flip_chirality(mol.atoms[u].chirality)
+        } else {
+            mol.atoms[u].chirality
+        }
+    };
 
-    for &num in &ring_closes[u] {
-        format_ring_num(num, out);
+    format_atom(mol, u, emitted_chirality, out);
+
+    // Close rings first (freeing their ring digits for reuse!)
+    for &(_, edge_id) in &ring_closes[u] {
+        if let Some(num) = active_ring_nums[edge_id].take() {
+            format_ring_num(num, out);
+            if usize::from(num) < used_digits.len() {
+                used_digits[usize::from(num)] = false;
+            }
+        }
     }
-    for &(num, b_idx) in &ring_opens[u] {
-        format_bond(&mol.bonds[b_idx], &mol.atoms, out);
+    // Open rings next (allocating lowest free digit 1..=99)
+    for &(_, b_idx, edge_id) in &ring_opens[u] {
+        let num = (1_u16..=99)
+            .find(|&d| !used_digits[usize::from(d)])
+            .unwrap_or(99);
+        used_digits[usize::from(num)] = true;
+        active_ring_nums[edge_id] = Some(num);
+        format_bond(&mol.bonds[b_idx], u, b_idx, &mol.atoms, dir_bonds, out);
         format_ring_num(num, out);
     }
 
@@ -708,8 +919,19 @@ fn emit_smiles_node(
         if !is_last {
             out.push('(');
         }
-        format_bond(&mol.bonds[b_idx], &mol.atoms, out);
-        emit_smiles_node(mol, v, tree_children, ring_opens, ring_closes, out);
+        format_bond(&mol.bonds[b_idx], u, b_idx, &mol.atoms, dir_bonds, out);
+        emit_smiles_node(
+            mol,
+            v,
+            parent,
+            tree_children,
+            ring_opens,
+            ring_closes,
+            dir_bonds,
+            active_ring_nums,
+            used_digits,
+            out,
+        );
         if !is_last {
             out.push(')');
         }
@@ -723,7 +945,25 @@ fn format_ring_num(num: u16, out: &mut String) {
     out.push_str(&num.to_string());
 }
 
-fn format_bond(bond: &Bond, atoms: &[Atom], out: &mut String) {
+fn format_bond(
+    bond: &Bond,
+    from_atom: usize,
+    b_idx: usize,
+    atoms: &[Atom],
+    dir_bonds: &HashMap<usize, BondStereo>,
+    out: &mut String,
+) {
+    if let Some(&dir) = dir_bonds.get(&b_idx)
+        && bond.order == BondOrder::Single
+    {
+        let emit_up = if bond.u == from_atom {
+            dir == BondStereo::Up
+        } else {
+            dir == BondStereo::Down
+        };
+        out.push(if emit_up { '/' } else { '\\' });
+        return;
+    }
     match bond.order {
         BondOrder::Single => {
             if atoms[bond.u].is_aromatic && atoms[bond.v].is_aromatic {
@@ -741,14 +981,49 @@ fn format_bond(bond: &Bond, atoms: &[Atom], out: &mut String) {
     }
 }
 
-fn format_atom(mol: &Molecule, idx: usize, out: &mut String) {
+/// Computes the default implicit hydrogen count an unbracketed organic-subset atom would receive
+/// if re-parsed from SMILES (used to preserve neutral radicals like `[CH3]`, `[OH]`, `[pH]`).
+fn default_unbracketed_implicit_hs(mol: &Molecule, idx: usize) -> u8 {
+    let atom = &mol.atoms[idx];
+    if atom.is_aromatic
+        && matches!(atom.element, Element::O | Element::S | Element::SE)
+        && mol.adj[idx].len() == 2
+    {
+        return 0;
+    }
+    if atom.is_aromatic && atom.element == Element::N {
+        let aro_bonds = mol.adj[idx]
+            .iter()
+            .filter(|&&(_, b)| matches!(mol.bonds[b].order, BondOrder::Aromatic))
+            .count();
+        if aro_bonds >= 2 {
+            return 0;
+        }
+    }
+    let valences = atom.element.organic_valences();
+    if valences.is_empty() {
+        return 0;
+    }
+    let bond_sum_x2: u16 = mol.adj[idx]
+        .iter()
+        .map(|&(_, b)| u16::from(mol.bonds[b].order.order_times_two()))
+        .sum();
+    let explicit_valence = u8::try_from(bond_sum_x2.div_ceil(2)).unwrap_or(u8::MAX);
+    valences
+        .iter()
+        .copied()
+        .find(|&v| v >= explicit_valence)
+        .map_or(0, |target| target - explicit_valence)
+}
+
+fn format_atom(mol: &Molecule, idx: usize, emitted_chirality: Chirality, out: &mut String) {
     let atom = &mol.atoms[idx];
     let can_omit_brackets = atom.element.is_organic_subset()
         && atom.formal_charge == 0
         && atom.isotope.is_none()
         && atom.atom_class.is_none()
-        && matches!(atom.chirality, Chirality::None)
-        && !(atom.is_aromatic && atom.element == Element::N && atom.implicit_hs > 0);
+        && matches!(emitted_chirality, Chirality::None)
+        && atom.implicit_hs == default_unbracketed_implicit_hs(mol, idx);
 
     if can_omit_brackets {
         if atom.is_aromatic {
@@ -768,7 +1043,7 @@ fn format_atom(mol: &Molecule, idx: usize, out: &mut String) {
     } else {
         out.push_str(atom.element.symbol());
     }
-    match atom.chirality {
+    match emitted_chirality {
         Chirality::None => {}
         Chirality::Ccw => out.push('@'),
         Chirality::Cw => out.push_str("@@"),

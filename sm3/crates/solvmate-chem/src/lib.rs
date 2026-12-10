@@ -23,7 +23,7 @@ pub use element::Element;
 pub use featurize::{EDGE_FEAT_DIM, MolGraph, NODE_FEAT_DIM, featurize_molecule};
 pub use mol::{Atom, Bond, BondOrder, BondStereo, Chirality, Hybridization, Molecule};
 pub use molfile::{MolfileError, parse_molfile_v2000, to_molfile_v2000};
-pub use perceive::perceive;
+pub use perceive::{kekulize, perceive};
 pub use smiles::{SmilesError, parse_smiles, parse_smiles_raw, to_canonical_smiles};
 pub use solvent::{
     DEFAULT_TEMP_K, KELVIN_OFFSET, SOLVENT_CATALOG, SolventComponent, SolventInfo,
