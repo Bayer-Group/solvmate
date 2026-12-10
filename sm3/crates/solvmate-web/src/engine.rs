@@ -16,7 +16,7 @@ use solvmate_sketcher::{
     Color, DrawCmd, EditorState, InputEvent, Key, RingTemplate, TextAlign, Tool, Vec2, render,
 };
 
-use crate::json::{push_f64, push_opt_f32, push_opt_str, push_str};
+use crate::json::{push_f64, push_opt_f32, push_opt_f64, push_opt_str, push_str};
 
 /// Full in-browser Solvmate 3.0 engine state (sketcher + loaded neural model).
 #[derive(Debug, Default)]
@@ -40,9 +40,10 @@ impl WebEngine {
                 let params = model.num_params();
                 self.model = Some(model);
                 format!(
-                    "{{\"ok\":true,\"hidden_dim\":{},\"num_layers\":{},\"params\":{},\"bytes\":{}}}",
+                    "{{\"ok\":true,\"hidden_dim\":{},\"num_layers\":{},\"temp_head\":\"{}\",\"params\":{},\"bytes\":{}}}",
                     cfg.hidden_dim,
                     cfg.num_layers,
+                    cfg.temp_head.as_str(),
                     params,
                     bytes.len()
                 )
@@ -366,6 +367,8 @@ impl WebEngine {
             push_f64(&mut out, mol_l);
             out.push_str(",\"mg_ml\":");
             push_f64(&mut out, mg_ml);
+            out.push_str(",\"dh_sol_kj\":");
+            push_opt_f64(&mut out, row.dh_sol_kj);
             let _ = write!(
                 out,
                 ",\"is_mixture\":{},\"anchored\":{anchored},\"mp_c\":",
@@ -436,30 +439,15 @@ impl WebEngine {
             return error_json("Temperature range produced no evaluation points.");
         }
 
-        // Expand each base solvent across all temperatures.
-        let mut expanded_specs: Vec<SolventSpec> =
-            Vec::with_capacity(base_specs.len() * temps_c.len());
-        for base in &base_specs {
-            for &t in &temps_c {
-                let mut s = base.clone();
-                #[allow(clippy::cast_precision_loss)]
-                {
-                    s.temp_k = (t as f32) + KELVIN_OFFSET;
-                }
-                expanded_specs.push(s);
-            }
-        }
-
-        let grid_len = expanded_specs.len();
-        let (anchors, anchor_errors) = parse_anchor_lines(anchors_text, mw, &mut expanded_specs);
+        let (anchor_specs, anchor_errors) = parse_anchor_specs(anchors_text, mw);
         line_errors.extend(anchor_errors);
 
-        let results = match model.rank_solvents(&can_solute, &expanded_specs, &anchors) {
-            Ok(r) => r,
+        let series = match model.predict_t_curves(&can_solute, &base_specs, &temps_c, &anchor_specs) {
+            Ok(s) => s,
             Err(e) => return error_json(&e),
         };
 
-        let mut out = String::with_capacity(512 + grid_len * 64);
+        let mut out = String::with_capacity(512 + base_specs.len() * temps_c.len() * 64);
         out.push_str("{\"ok\":true,\"solute\":{\"smiles\":");
         push_str(&mut out, &can_solute);
         out.push_str(",\"formula\":");
@@ -475,8 +463,7 @@ impl WebEngine {
         }
         out.push_str("],\"series\":[");
 
-        let n_t = temps_c.len();
-        for (s_idx, base) in base_specs.iter().enumerate() {
+        for (s_idx, (base, curve)) in base_specs.iter().zip(&series).enumerate() {
             if s_idx > 0 {
                 out.push(',');
             }
@@ -487,18 +474,19 @@ impl WebEngine {
             push_opt_f32(&mut out, mp_c);
             out.push_str(",\"bp_c\":");
             push_opt_f32(&mut out, bp_c);
+            out.push_str(",\"dh_sol_kj\":");
+            push_opt_f64(&mut out, curve.dh_sol_kj);
             out.push_str(",\"points\":[");
-            for (t_idx, &t) in temps_c.iter().enumerate() {
+            for (t_idx, (&t, &log_s)) in temps_c.iter().zip(&curve.log_s).enumerate() {
                 if t_idx > 0 {
                     out.push(',');
                 }
-                let row = &results[s_idx * n_t + t_idx];
-                let mol_l = 10.0_f64.powf(row.log_s);
+                let mol_l = 10.0_f64.powf(log_s);
                 let mg_ml = mol_l * mw;
                 #[allow(clippy::cast_precision_loss)]
                 let in_liquid = liquid_range_warning(t as f32, mp_c, bp_c).is_none();
                 let _ = write!(out, "{{\"temp_c\":{t},\"log_s\":");
-                push_f64(&mut out, row.log_s);
+                push_f64(&mut out, log_s);
                 out.push_str(",\"mg_ml\":");
                 push_f64(&mut out, mg_ml);
                 let _ = write!(out, ",\"in_liquid_range\":{in_liquid}}}");
@@ -825,7 +813,9 @@ fn push_components_json(out: &mut String, spec: &SolventSpec) {
     out.push(']');
 }
 
-fn parse_solvent_lines(text: &str) -> (Vec<SolventSpec>, Vec<(usize, String, String)>) {
+type LineError = (usize, String, String);
+
+fn parse_solvent_lines(text: &str) -> (Vec<SolventSpec>, Vec<LineError>) {
     let mut specs = Vec::new();
     let mut errors = Vec::new();
     for (idx, line) in text.lines().enumerate() {
@@ -841,16 +831,8 @@ fn parse_solvent_lines(text: &str) -> (Vec<SolventSpec>, Vec<(usize, String, Str
     (specs, errors)
 }
 
-/// Parses optional experimental anchor lines of the form:
-/// - `Ethanol = -1.2` (log10 mol/L)
-/// - `Ethanol = 15 mg/mL` or `15 g/L` (converted via `mw`)
-/// - `Ethanol = 0.05 mol/L` (or `M`)
-fn parse_anchor_lines(
-    text: &str,
-    mw: f64,
-    specs: &mut Vec<SolventSpec>,
-) -> (Vec<AnchorObs>, Vec<(usize, String, String)>) {
-    let mut anchors = Vec::new();
+fn parse_anchor_specs(text: &str, mw: f64) -> (Vec<(SolventSpec, f64)>, Vec<LineError>) {
+    let mut out = Vec::new();
     let mut errors = Vec::new();
     for (idx, line) in text.lines().enumerate() {
         let trimmed = line.trim();
@@ -868,7 +850,11 @@ fn parse_anchor_lines(
         let target_spec = match parse_solvent_entry(solv_str.trim()) {
             Ok(s) => s,
             Err(e) => {
-                errors.push((idx + 1, trimmed.to_string(), format!("Anchor solvent: {}", e.reason)));
+                errors.push((
+                    idx + 1,
+                    trimmed.to_string(),
+                    format!("Anchor solvent: {}", e.reason),
+                ));
                 continue;
             }
         };
@@ -879,7 +865,23 @@ fn parse_anchor_lines(
                 continue;
             }
         };
+        out.push((target_spec, log_s));
+    }
+    (out, errors)
+}
 
+/// Parses optional experimental anchor lines of the form:
+/// - `Ethanol = -1.2` (log10 mol/L)
+/// - `Ethanol = 15 mg/mL` or `15 g/L` (converted via `mw`)
+/// - `Ethanol = 0.05 mol/L` (or `M`)
+fn parse_anchor_lines(
+    text: &str,
+    mw: f64,
+    specs: &mut Vec<SolventSpec>,
+) -> (Vec<AnchorObs>, Vec<LineError>) {
+    let (parsed, errors) = parse_anchor_specs(text, mw);
+    let mut anchors = Vec::with_capacity(parsed.len());
+    for (target_spec, log_s) in parsed {
         let target_idx = specs
             .iter()
             .position(|s| {
@@ -940,7 +942,7 @@ fn parse_anchor_value(raw: &str, mw: f64) -> Result<f64, String> {
     }
 }
 
-fn push_errors_json(out: &mut String, errors: &[(usize, String, String)]) {
+fn push_errors_json(out: &mut String, errors: &[LineError]) {
     out.push('[');
     for (i, (line, raw, msg)) in errors.iter().enumerate() {
         if i > 0 {

@@ -182,6 +182,11 @@
             <button class="sm active" data-unit="logs">log S</button>
             <button class="sm" data-unit="mgml">mg/mL</button>
             <button class="sm" data-unit="gl">g/L</button>
+            <span id="scale-toggle-group" class="btn-group" style="display:none">
+              <span class="brand-sub">Axis:</span>
+              <button class="sm active" data-scale="linear">Linear</button>
+              <button class="sm" data-scale="log">Log</button>
+            </span>
             <button id="btn-export-csv" class="sm" disabled>CSV</button>
             <button id="btn-export-svg" class="sm" disabled>SVG</button>
           </div>
@@ -208,6 +213,7 @@
                     <th class="num">T (°C)</th>
                     <th class="num">log S</th>
                     <th class="num">mg/mL</th>
+                    <th class="num" title="Predicted apparent enthalpy of solution at 25 °C">ΔH<sub>sol</sub> (kJ/mol)</th>
                     <th class="num">Raw Abs</th>
                     <th>Status</th>
                   </tr>

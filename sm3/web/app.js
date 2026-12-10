@@ -97,6 +97,7 @@ let lastRankResult = null;
 let lastTCurveResult = null;
 let activeTab = "ranking";
 let activeUnit = "logs"; // "logs" | "mgml" | "gl"
+let tcurveScale = "linear"; // "linear" | "log" (applies when viewing mg/mL or g/L)
 let activeCustomSlot = 1;
 const hiddenSeries = new Set();
 
@@ -159,6 +160,7 @@ const el = {
   tcurveLegend: document.getElementById("tcurve-legend"),
   btnExportCsv: document.getElementById("btn-export-csv"),
   btnExportSvg: document.getElementById("btn-export-svg"),
+  scaleToggleGroup: document.getElementById("scale-toggle-group"),
   molfileModal: document.getElementById("molfile-modal"),
   molfileText: document.getElementById("molfile-text"),
   btnModalClose: document.getElementById("btn-modal-close"),
@@ -530,6 +532,7 @@ function unitLabel() {
 function fmtVal(val, unit = activeUnit) {
   if (!Number.isFinite(val)) return "—";
   if (unit === "logs") return val.toFixed(3);
+  if (val === 0) return "0";
   if (val >= 100) return val.toFixed(1);
   if (val >= 1) return val.toFixed(2);
   if (val >= 0.01) return val.toFixed(3);
@@ -645,13 +648,15 @@ function renderRanking() {
       const warnInfo = r.liquid_warning
         ? `<br/><span style="color:#fcd34d">⚠ ${escapeHtml(r.liquid_warning)}</span>`
         : "";
+      const dhInfo =
+        r.dh_sol_kj != null ? `<br/>ΔH<sub>sol</sub>: <b>${r.dh_sol_kj.toFixed(1)} kJ/mol</b>` : "";
       const ancInfo = r.anchored
         ? `<br/><span style="color:#86efac">★ Anchored experimental measurement</span>`
         : "";
       tt.innerHTML = `
         <strong>#${r.rank} ${escapeHtml(r.raw)}</strong> (${r.temp_c.toFixed(1)} °C)<br/>
         log S: <b>${r.log_s.toFixed(3)}</b> (raw abs ${r.abs_log_s.toFixed(3)})<br/>
-        Conc: <b>${fmtVal(r.mg_ml, "mgml")} mg/mL</b> (${r.mol_l.toExponential(2)} mol/L)${bpInfo}${ancInfo}${warnInfo}
+        Conc: <b>${fmtVal(r.mg_ml, "mgml")} mg/mL</b> (${r.mol_l.toExponential(2)} mol/L)${dhInfo}${bpInfo}${ancInfo}${warnInfo}
       `;
       tt.style.display = "block";
       const left = Math.min(boxRect.width - 230, Math.max(8, ev.clientX - boxRect.left + 14));
@@ -681,6 +686,7 @@ function renderRanking() {
           <td class="num">${r.temp_c.toFixed(1)}</td>
           <td class="num">${r.log_s.toFixed(3)}</td>
           <td class="num">${fmtVal(r.mg_ml, "mgml")}</td>
+          <td class="num">${r.dh_sol_kj != null ? r.dh_sol_kj.toFixed(1) : "—"}</td>
           <td class="num">${r.abs_log_s.toFixed(3)}</td>
           <td>${status}</td>
         </tr>
@@ -708,8 +714,12 @@ function renderTCurve() {
     .map((s, idx) => ({ s, idx, color: SERIES_PALETTE[idx % SERIES_PALETTE.length] }))
     .filter(({ idx }) => !hiddenSeries.has(idx));
 
-  const useLogAxis = activeUnit !== "logs";
-  const yVal = (pt) => (useLogAxis ? Math.log10(Math.max(1e-6, pt.mg_ml)) : pt.log_s);
+  const isConc = activeUnit !== "logs";
+  const useLogConc = isConc && tcurveScale === "log";
+  const yVal = (pt) => {
+    if (!isConc) return pt.log_s;
+    return useLogConc ? Math.log10(Math.max(1e-6, pt.mg_ml)) : pt.mg_ml;
+  };
 
   let minY = Infinity;
   let maxY = -Infinity;
@@ -721,12 +731,17 @@ function renderTCurve() {
     }
   }
   if (!Number.isFinite(minY)) {
-    minY = -3;
-    maxY = 0;
+    minY = isConc && !useLogConc ? 0 : -3;
+    maxY = isConc && !useLogConc ? 10 : 0;
   }
-  const padYVal = Math.max(0.25, (maxY - minY) * 0.12);
-  minY -= padYVal;
-  maxY += padYVal;
+  if (isConc && !useLogConc) {
+    minY = 0;
+    maxY = Math.max(1e-3, maxY * 1.08);
+  } else {
+    const padYVal = Math.max(0.25, (maxY - minY) * 0.12);
+    minY -= padYVal;
+    maxY += padYVal;
+  }
 
   const minT = temps_c[0];
   const maxT = Math.max(minT + 1, temps_c[temps_c.length - 1]);
@@ -751,7 +766,11 @@ function renderTCurve() {
     const v = minY + ((maxY - minY) * i) / 5;
     const y = yOf(v);
     svg += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-width="1"/>`;
-    const lbl = useLogAxis ? fmtVal(Math.pow(10, v), activeUnit) : v.toFixed(2);
+    const lbl = !isConc
+      ? v.toFixed(2)
+      : useLogConc
+      ? fmtVal(Math.pow(10, v), activeUnit)
+      : fmtVal(v, activeUnit);
     svg += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="#64748b">${escapeHtml(lbl)}</text>`;
   }
 
@@ -763,9 +782,14 @@ function renderTCurve() {
   }
 
   // Axis labels
+  const yAxisTitle = !isConc
+    ? unitLabel()
+    : useLogConc
+    ? `${unitLabel()} (log10)`
+    : `${unitLabel()} (linear)`;
   svg += `<text x="${padL + plotW / 2}" y="${height - 6}" text-anchor="middle" font-size="11.5" font-weight="600" fill="#475569">Temperature (°C)</text>`;
   svg += `<text x="15" y="${padT + plotH / 2}" text-anchor="middle" font-size="11.5" font-weight="600" fill="#475569" transform="rotate(-90 15 ${padT + plotH / 2})">${escapeHtml(
-    useLogAxis ? `${unitLabel()} (log10)` : unitLabel()
+    yAxisTitle
   )}</text>`;
 
   // Series segments (solid in liquid range, dashed outside)
@@ -776,11 +800,12 @@ function renderTCurve() {
       const dashed = !(a.in_liquid_range && b.in_liquid_range);
       svg += `<line x1="${xOf(a.temp_c).toFixed(1)}" y1="${yOf(yVal(a)).toFixed(1)}" x2="${xOf(b.temp_c).toFixed(1)}" y2="${yOf(yVal(b)).toFixed(1)}" stroke="${color}" stroke-width="2.2" ${dashed ? 'stroke-dasharray="5,4" opacity="0.55"' : ""}/>`;
     }
+    const dhAttr = s.dh_sol_kj != null ? s.dh_sol_kj.toFixed(1) : "";
     for (const pt of s.points) {
       const cx = xOf(pt.temp_c).toFixed(1);
       const cy = yOf(yVal(pt)).toFixed(1);
       const fill = pt.in_liquid_range ? color : "#ffffff";
-      svg += `<circle class="tc-pt" cx="${cx}" cy="${cy}" r="3.6" fill="${fill}" stroke="${color}" stroke-width="1.8" data-name="${escapeHtml(s.raw)}" data-t="${pt.temp_c}" data-logs="${pt.log_s}" data-mgml="${pt.mg_ml}" data-liq="${pt.in_liquid_range}" style="cursor:pointer"/>`;
+      svg += `<circle class="tc-pt" cx="${cx}" cy="${cy}" r="3.6" fill="${fill}" stroke="${color}" stroke-width="1.8" data-name="${escapeHtml(s.raw)}" data-t="${pt.temp_c}" data-logs="${pt.log_s}" data-mgml="${pt.mg_ml}" data-dh="${dhAttr}" data-liq="${pt.in_liquid_range}" style="cursor:pointer"/>`;
     }
   }
 
@@ -793,10 +818,13 @@ function renderTCurve() {
       const boxRect = el.tcurveChartWrap.getBoundingClientRect();
       const tt = el.tcurveTooltip;
       const liq = dot.dataset.liq === "true";
+      const dhLine = dot.dataset.dh
+        ? `<br/>ΔH<sub>sol</sub>: <b>${escapeHtml(dot.dataset.dh)} kJ/mol</b>`
+        : "";
       tt.innerHTML = `
         <strong>${escapeHtml(dot.dataset.name)}</strong> @ ${dot.dataset.t}°C<br/>
         log S: <b>${Number(dot.dataset.logs).toFixed(3)}</b><br/>
-        Conc: <b>${fmtVal(Number(dot.dataset.mgml), "mgml")} mg/mL</b>
+        Conc: <b>${fmtVal(Number(dot.dataset.mgml), "mgml")} mg/mL</b>${dhLine}
         ${liq ? "" : `<br/><span style="color:#fcd34d">⚠ Outside liquid range (mp/bp)</span>`}
       `;
       tt.style.display = "block";
@@ -830,6 +858,11 @@ function renderTCurve() {
   });
 }
 
+function updateScaleToggleVisibility() {
+  const show = activeTab === "tcurve" && activeUnit !== "logs";
+  el.scaleToggleGroup.style.display = show ? "inline-flex" : "none";
+}
+
 // --- Tabs & Exports ---
 function switchTab(tab) {
   activeTab = tab;
@@ -840,6 +873,7 @@ function switchTab(tab) {
   el.tabTCurve.setAttribute("aria-selected", String(!isRank));
   el.panelRanking.style.display = isRank ? "block" : "none";
   el.panelTCurve.style.display = isRank ? "none" : "block";
+  updateScaleToggleVisibility();
 }
 
 function downloadBlob(filename, content, mime) {
@@ -856,21 +890,22 @@ function downloadBlob(filename, content, mime) {
 
 function exportCsv() {
   if (activeTab === "ranking" && lastRankResult) {
-    const header = "rank,solvent,temp_c,log_s,abs_log_s,mg_ml,mol_l,anchored,liquid_warning\n";
+    const header = "rank,solvent,temp_c,log_s,abs_log_s,mg_ml,mol_l,dh_sol_kj_mol,anchored,liquid_warning\n";
     const rows = lastRankResult.results
       .map(
         (r) =>
-          `${r.rank},"${r.raw.replace(/"/g, '""')}",${r.temp_c.toFixed(1)},${r.log_s.toFixed(4)},${r.abs_log_s.toFixed(4)},${r.mg_ml.toFixed(4)},${r.mol_l.toExponential(4)},${r.anchored},"${(r.liquid_warning || "").replace(/"/g, '""')}"`
+          `${r.rank},"${r.raw.replace(/"/g, '""')}",${r.temp_c.toFixed(1)},${r.log_s.toFixed(4)},${r.abs_log_s.toFixed(4)},${r.mg_ml.toFixed(4)},${r.mol_l.toExponential(4)},${r.dh_sol_kj != null ? r.dh_sol_kj.toFixed(2) : ""},${r.anchored},"${(r.liquid_warning || "").replace(/"/g, '""')}"`
       )
       .join("\n");
     downloadBlob("solvmate3_ranking.csv", header + rows + "\n", "text/csv;charset=utf-8");
   } else if (activeTab === "tcurve" && lastTCurveResult) {
-    const header = "solvent,temp_c,log_s,mg_ml,in_liquid_range\n";
+    const header = "solvent,temp_c,log_s,mg_ml,dh_sol_kj_mol,in_liquid_range\n";
     const lines = [];
     for (const s of lastTCurveResult.series) {
+      const dh = s.dh_sol_kj != null ? s.dh_sol_kj.toFixed(2) : "";
       for (const pt of s.points) {
         lines.push(
-          `"${s.raw.replace(/"/g, '""')}",${pt.temp_c},${pt.log_s.toFixed(4)},${pt.mg_ml.toFixed(4)},${pt.in_liquid_range}`
+          `"${s.raw.replace(/"/g, '""')}",${pt.temp_c},${pt.log_s.toFixed(4)},${pt.mg_ml.toFixed(4)},${dh},${pt.in_liquid_range}`
         );
       }
     }
@@ -1087,7 +1122,16 @@ function wireEvents() {
       activeUnit = btn.dataset.unit;
       document.querySelectorAll("[data-unit]").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
+      updateScaleToggleVisibility();
       if (lastRankResult) renderRanking();
+      if (lastTCurveResult) renderTCurve();
+    });
+  });
+  document.querySelectorAll("[data-scale]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      tcurveScale = btn.dataset.scale;
+      document.querySelectorAll("[data-scale]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
       if (lastTCurveResult) renderTCurve();
     });
   });
@@ -1107,7 +1151,7 @@ function wireEvents() {
         el.btnRank.disabled = false;
         el.btnTCurve.disabled = false;
         setStatus("ok", `Ready · ${file.name}`);
-        el.footerModel.textContent = `Model: ${file.name} (${res.num_layers}×${res.hidden_dim}, ${res.params.toLocaleString()} params, ${(res.bytes / 1024).toFixed(1)} KiB)`;
+        el.footerModel.textContent = `Model: ${file.name} (${res.num_layers}×${res.hidden_dim}, ${res.temp_head || "mlp"}, ${res.params.toLocaleString()} params, ${(res.bytes / 1024).toFixed(1)} KiB)`;
       } else {
         setStatus("err", res.error);
       }
@@ -1159,7 +1203,7 @@ async function boot() {
       el.btnRank.disabled = false;
       el.btnTCurve.disabled = false;
       setStatus("ok", `v${version} · Model Ready`);
-      el.footerModel.textContent = `Model: solvmate3.sm3 (${modelInfo.num_layers}×${modelInfo.hidden_dim} GINEConv, ${modelInfo.params.toLocaleString()} params, ${(modelInfo.bytes / 1024).toFixed(1)} KiB f16)`;
+      el.footerModel.textContent = `Model: solvmate3.sm3 (${modelInfo.num_layers}×${modelInfo.hidden_dim} GINEConv, ${modelInfo.temp_head || "mlp"}, ${modelInfo.params.toLocaleString()} params, ${(modelInfo.bytes / 1024).toFixed(1)} KiB f16)`;
     } else {
       setStatus("warn", `v${version} · Sketcher Ready (no .sm3)`);
       el.footerModel.textContent = `Sketcher active · Load a .sm3 checkpoint (${modelError || "not found"})`;

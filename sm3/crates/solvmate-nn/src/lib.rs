@@ -27,7 +27,10 @@ pub use dataset::{
     spearman_rho,
 };
 pub use gnn::{BatchedGraph, GatedAttentionReadout, GineLayer, LayerNorm, Linear, MolEncoder};
-pub use model::{ModelConfig, RankedSolventResult, SolvmateModel, TrainingBatch, encode_temp_features};
+pub use model::{
+    ModelConfig, RankedSolventResult, SolvmateModel, TCurveSeries, TempHead, TrainingBatch,
+    VAN_T_HOFF_KJ_PER_B, encode_temp_features, encode_thermo_basis,
+};
 pub use optim::{AdamW, AdamWConfig};
 pub use rank::{AnchorObs, PairwiseObs, solve_least_squares};
 pub use rng::Rng;

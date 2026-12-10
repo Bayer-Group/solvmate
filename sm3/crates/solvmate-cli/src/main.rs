@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use solvmate_chem::{KELVIN_OFFSET, SolventSpec, parse_smiles, parse_solvent_entry};
 use solvmate_nn::{
-    AnchorObs, ModelConfig, SolubilityDataset, SolvmateModel, TrainConfig, WeightDtype,
+    AnchorObs, ModelConfig, SolubilityDataset, SolvmateModel, TempHead, TrainConfig, WeightDtype,
     evaluate_model, train_model, using_accelerate,
 };
 
@@ -37,6 +37,7 @@ fn main() -> ExitCode {
         "train" => cmd_train(&args[1..]),
         "eval" => cmd_eval(&args[1..]),
         "ablation" => cmd_ablation(&args[1..]),
+        "ablation-temp" => cmd_ablation_temp(&args[1..]),
         "rank" => cmd_rank(&args[1..]),
         "t-curve" => cmd_t_curve(&args[1..]),
         other => Err(format!("unknown subcommand '{other}'")),
@@ -92,6 +93,10 @@ fn cmd_train(args: &[String]) -> Result<(), String> {
             }
             "--pair-weight" => {
                 cfg.pair_loss_weight = parse_val(args, &mut i, "--pair-weight")?;
+            }
+            "--temp-head" => {
+                let raw = next_val(args, &mut i, "--temp-head")?;
+                cfg.model.temp_head = parse_temp_head(&raw)?;
             }
             "--f32" => {
                 dtype = WeightDtype::F32;
@@ -164,28 +169,38 @@ fn cmd_eval(args: &[String]) -> Result<(), String> {
     let test_m = evaluate_model(&model, &dataset, &split.test_solutes);
 
     println!(
-        "VAL  ({} solutes, {} obs): rho={:.3} (med={:.3}, tau={:.3}, abs-only rho={:.3}) | MAE={:.3} RMSE={:.3} R2={:.3}",
+        "Model: hidden={}, layers={}, temp_head={}",
+        model.config.hidden_dim,
+        model.config.num_layers,
+        model.config.temp_head.as_str()
+    );
+    println!(
+        "VAL  ({} solutes, {} obs): rho={:.3} (cs={:.3}, tau={:.3}) | MAE={:.3} R2={:.3} | dT_MAE={:.3} dH_MAE={:.1} kJ/mol dH_r={:.3} within_dH_rho={:.3}",
         val_m.num_ranked_solutes,
         val_m.num_observations,
         val_m.mean_spearman,
-        val_m.median_spearman,
+        val_m.cross_solvent_spearman,
         val_m.mean_kendall,
-        val_m.abs_only_spearman,
         val_m.abs_mae,
-        val_m.abs_rmse,
-        val_m.abs_r2
+        val_m.abs_r2,
+        val_m.temp_delta_mae,
+        val_m.dh_sol_mae_kj,
+        val_m.dh_sol_pearson_r,
+        val_m.within_solute_dh_spearman
     );
     println!(
-        "TEST ({} solutes, {} obs): rho={:.3} (med={:.3}, tau={:.3}, abs-only rho={:.3}) | MAE={:.3} RMSE={:.3} R2={:.3}",
+        "TEST ({} solutes, {} obs): rho={:.3} (cs={:.3}, tau={:.3}) | MAE={:.3} R2={:.3} | dT_MAE={:.3} dH_MAE={:.1} kJ/mol dH_r={:.3} within_dH_rho={:.3}",
         test_m.num_ranked_solutes,
         test_m.num_observations,
         test_m.mean_spearman,
-        test_m.median_spearman,
+        test_m.cross_solvent_spearman,
         test_m.mean_kendall,
-        test_m.abs_only_spearman,
         test_m.abs_mae,
-        test_m.abs_rmse,
-        test_m.abs_r2
+        test_m.abs_r2,
+        test_m.temp_delta_mae,
+        test_m.dh_sol_mae_kj,
+        test_m.dh_sol_pearson_r,
+        test_m.within_solute_dh_spearman
     );
     Ok(())
 }
@@ -330,6 +345,154 @@ fn cmd_ablation(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)]
+fn cmd_ablation_temp(args: &[String]) -> Result<(), String> {
+    let mut data_path = PathBuf::from("public_domain_data/BigSolDBv2.2.csv");
+    let mut epochs = 40_usize;
+    let mut hidden_dim = 96_usize;
+    let mut num_layers = 3_usize;
+    let mut seeds_csv = "42,43,44".to_string();
+    let mut csv_out: Option<PathBuf> = None;
+
+    let mut i = 0_usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--data" => data_path = PathBuf::from(next_val(args, &mut i, "--data")?),
+            "--epochs" => epochs = parse_val(args, &mut i, "--epochs")?,
+            "--hidden" => hidden_dim = parse_val(args, &mut i, "--hidden")?,
+            "--layers" => num_layers = parse_val(args, &mut i, "--layers")?,
+            "--seeds" => seeds_csv = next_val(args, &mut i, "--seeds")?,
+            "--csv" => csv_out = Some(PathBuf::from(next_val(args, &mut i, "--csv")?)),
+            flag => return Err(format!("unknown ablation-temp flag '{flag}'")),
+        }
+    }
+
+    let seeds: Vec<u64> = seeds_csv
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<u64>().map_err(|_| format!("invalid seed '{s}'")))
+        .collect::<Result<_, _>>()?;
+    if seeds.is_empty() {
+        return Err("at least one seed is required".to_string());
+    }
+
+    println!(
+        "=== Solvmate 3.0 Temperature Law Ablation: MLP vs. van 't Hoff vs. Apelblat (accelerate_amx={}) ===",
+        using_accelerate()
+    );
+    let dataset = SolubilityDataset::load_bigsoldb_csv(&data_path)?;
+    println!(
+        "Dataset: {} obs, {} solutes, {} solvents | hidden={hidden_dim}, layers={num_layers}, epochs={epochs}, seeds={seeds:?}\n",
+        dataset.total_observations,
+        dataset.solute_graphs.len(),
+        dataset.solvent_graphs.len()
+    );
+
+    let arms: [(&str, TempHead); 3] = [
+        ("MLP Temp Concat (baseline)", TempHead::Mlp),
+        ("van 't Hoff (2-param A, B)", TempHead::VantHoff),
+        ("Apelblat (3-param A, B, C)", TempHead::Apelblat),
+    ];
+
+    let mut csv_rows = String::from(
+        "temp_head,seed,best_epoch,elapsed_s,all_cond_spearman,cross_solvent_spearman,abs_mae,temp_delta_mae,dh_sol_mae_kj,dh_sol_pearson_r,within_solute_dh_spearman,num_temp_curves\n",
+    );
+
+    println!(
+        "{:<28} {:>11} {:>11} {:>10} {:>10} {:>12} {:>10} {:>11}",
+        "Temp Head", "All-Cond ρ", "CrossSolv ρ", "Abs MAE", "ΔT MAE", "ΔH MAE(kJ)", "ΔH r", "Solute ΔH ρ"
+    );
+    println!("{}", "-".repeat(110));
+
+    for (label, head) in arms {
+        let mut all_rhos = Vec::with_capacity(seeds.len());
+        let mut cs_rhos = Vec::with_capacity(seeds.len());
+        let mut maes = Vec::with_capacity(seeds.len());
+        let mut dt_maes = Vec::with_capacity(seeds.len());
+        let mut dh_maes = Vec::with_capacity(seeds.len());
+        let mut dh_rs = Vec::with_capacity(seeds.len());
+        let mut wdh_rhos = Vec::with_capacity(seeds.len());
+
+        for &seed in &seeds {
+            let split = dataset.split_by_solute(0.8, 0.1, seed);
+            let cfg = TrainConfig {
+                model: ModelConfig {
+                    hidden_dim,
+                    num_layers,
+                    temp_head: head,
+                    ..ModelConfig::default()
+                },
+                epochs,
+                eval_every: 5,
+                seed,
+                ..TrainConfig::default()
+            };
+            let summary = train_model(&dataset, &split, cfg, |_| {});
+            let m = summary.test_metrics;
+
+            all_rhos.push(m.mean_spearman);
+            cs_rhos.push(m.cross_solvent_spearman);
+            maes.push(m.abs_mae);
+            dt_maes.push(m.temp_delta_mae);
+            dh_maes.push(m.dh_sol_mae_kj);
+            dh_rs.push(m.dh_sol_pearson_r);
+            wdh_rhos.push(m.within_solute_dh_spearman);
+
+            let _ = writeln!(
+                csv_rows,
+                "{},{seed},{},{:.2},{:.6},{:.6},{:.6},{:.6},{:.4},{:.6},{:.6},{}",
+                head.as_str(),
+                summary.best_epoch,
+                summary.elapsed_secs,
+                m.mean_spearman,
+                m.cross_solvent_spearman,
+                m.abs_mae,
+                m.temp_delta_mae,
+                m.dh_sol_mae_kj,
+                m.dh_sol_pearson_r,
+                m.within_solute_dh_spearman,
+                m.num_temp_curves
+            );
+        }
+
+        let (m_all, s_all) = mean_std(&all_rhos);
+        let (m_cs, s_cs) = mean_std(&cs_rhos);
+        let (m_mae, s_mae) = mean_std(&maes);
+        let (m_dt, s_dt) = mean_std(&dt_maes);
+        let (m_dh, s_dh) = mean_std(&dh_maes);
+        let (m_r, s_r) = mean_std(&dh_rs);
+        let (m_wdh, s_wdh) = mean_std(&wdh_rhos);
+        println!(
+            "{label:<28} {m_all:.3}±{s_all:.3} {m_cs:.3}±{s_cs:.3} {m_mae:.3}±{s_mae:.3} {m_dt:.3}±{s_dt:.3} {m_dh:5.1}±{s_dh:4.1}   {m_r:.3}±{s_r:.3} {m_wdh:.3}±{s_wdh:.3}"
+        );
+    }
+
+    if let Some(path) = csv_out {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| format!("failed to create dir: {e}"))?;
+        }
+        fs::write(&path, &csv_rows)
+            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+        println!("\nWrote per-seed temperature ablation results to {}", path.display());
+    }
+
+    Ok(())
+}
+
+fn parse_temp_head(raw: &str) -> Result<TempHead, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "mlp" => Ok(TempHead::Mlp),
+        "vanthoff" | "vant-hoff" | "vh" => Ok(TempHead::VantHoff),
+        "apelblat" | "clarke-glew" => Ok(TempHead::Apelblat),
+        other => Err(format!(
+            "unknown --temp-head '{other}' (expected: mlp | vanthoff | apelblat)"
+        )),
+    }
+}
+
 fn mean_std(xs: &[f64]) -> (f64, f64) {
     if xs.is_empty() {
         return (0.0, 0.0);
@@ -461,31 +624,26 @@ fn cmd_t_curve(args: &[String]) -> Result<(), String> {
         fs::read(&model_path).map_err(|e| format!("failed to read {}: {e}", model_path.display()))?;
     let model = SolvmateModel::from_checkpoint_bytes(&bytes).map_err(|e| e.to_string())?;
 
-    let mut specs = Vec::new();
+    let mut base_specs = Vec::new();
     for entry in solvents_csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        let base = parse_solvent_entry(entry).map_err(|e| e.to_string())?;
-        let mut tc = t_start_c;
-        while tc <= t_end_c {
-            let mut s = base.clone();
-            #[allow(clippy::cast_precision_loss)]
-            {
-                s.temp_k = (tc as f32) + KELVIN_OFFSET;
-            }
-            s.raw_input = entry.to_string();
-            specs.push(s);
-            tc += t_step_c;
-        }
+        base_specs.push(parse_solvent_entry(entry).map_err(|e| e.to_string())?);
+    }
+    let mut temps_c = Vec::new();
+    let mut tc = t_start_c;
+    while tc <= t_end_c {
+        temps_c.push(tc);
+        tc += t_step_c;
     }
 
-    let results = model.rank_solvents(&solute, &specs, &[])?;
-    println!("Solvent,Temp_C,LogS_mol_L");
-    for row in results {
-        println!(
-            "{},{:.1},{:.4}",
-            row.raw_input,
-            row.temp_k - KELVIN_OFFSET,
-            row.log_s
-        );
+    let series = model.predict_t_curves(&solute, &base_specs, &temps_c, &[])?;
+    println!("Solvent,Temp_C,LogS_mol_L,dH_sol_kJ_mol");
+    for s in series {
+        let dh_str = s
+            .dh_sol_kj
+            .map_or_else(String::new, |v| format!("{v:.2}"));
+        for (&t, &y) in temps_c.iter().zip(&s.log_s) {
+            println!("{},{t:.1},{y:.4},{dh_str}", s.raw_input);
+        }
     }
     Ok(())
 }
@@ -513,12 +671,13 @@ fn print_usage() {
     println!();
     println!("Usage:");
     println!(
-        "  solvmate train   --data <csv> --out <model.sm3> [--epochs 40] [--hidden {}] [--layers {}] [--lr 0.002] [--seed 42] [--f32]",
+        "  solvmate train         --data <csv> --out <model.sm3> [--epochs 40] [--hidden {}] [--layers {}] [--temp-head apelblat|vanthoff|mlp] [--lr 0.002] [--seed 42] [--f32]",
         def_cfg.hidden_dim, def_cfg.num_layers
     );
-    println!("  solvmate eval     --data <csv> --model <model.sm3> [--seed 42]");
-    println!("  solvmate ablation --data <csv> [--epochs 40] [--hidden 96] [--layers 3] [--seeds 42,43,44] [--csv <out.csv>]");
-    println!("  solvmate rank     --model <model.sm3> --solute <SMILES> [--solvents \"ethanol,water,...\"] [--anchor \"ethanol=-1.2\"]");
-    println!("  solvmate t-curve --model <model.sm3> --solute <SMILES> [--solvents \"ethanol,acetone\"] [--start -10] [--end 70] [--step 10]");
+    println!("  solvmate eval          --data <csv> --model <model.sm3> [--seed 42]");
+    println!("  solvmate ablation      --data <csv> [--epochs 40] [--hidden 96] [--layers 3] [--seeds 42,43,44] [--csv <out.csv>]");
+    println!("  solvmate ablation-temp --data <csv> [--epochs 40] [--hidden 96] [--layers 3] [--seeds 42,43,44] [--csv <out.csv>]");
+    println!("  solvmate rank          --model <model.sm3> --solute <SMILES> [--solvents \"ethanol,water,...\"] [--anchor \"ethanol=-1.2\"]");
+    println!("  solvmate t-curve       --model <model.sm3> --solute <SMILES> [--solvents \"ethanol,acetone\"] [--start -10] [--end 70] [--step 10]");
     println!("  solvmate version");
 }

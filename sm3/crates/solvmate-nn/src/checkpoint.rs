@@ -6,8 +6,8 @@ use std::fmt;
 
 /// 4-byte file header magic (`"SM3W"`).
 const MAGIC: [u8; 4] = *b"SM3W";
-/// Checkpoint format version.
-const FORMAT_VERSION: u32 = 1;
+/// Checkpoint format version (v2 adds 1-byte `temp_head` tag; v1 remains readable as `temp_head = 0`).
+const FORMAT_VERSION: u32 = 2;
 
 /// Precision flag stored in the checkpoint header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +27,8 @@ pub struct CheckpointHeader {
     pub y_mean: f32,
     pub y_std: f32,
     pub dtype: WeightDtype,
+    /// Temperature head architecture tag (`0 = Mlp`, `1 = VantHoff`, `2 = Apelblat`).
+    pub temp_head: u8,
     pub num_params: u64,
 }
 
@@ -59,7 +61,7 @@ pub fn encode_checkpoint(header: &CheckpointHeader, weights: &[f32]) -> Vec<u8> 
         WeightDtype::F32 => weights.len() * 4,
         WeightDtype::F16 => weights.len() * 2,
     };
-    let mut buf = Vec::with_capacity(41 + payload_bytes);
+    let mut buf = Vec::with_capacity(42 + payload_bytes);
     buf.extend_from_slice(&MAGIC);
     buf.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     buf.extend_from_slice(&header.hidden_dim.to_le_bytes());
@@ -69,6 +71,7 @@ pub fn encode_checkpoint(header: &CheckpointHeader, weights: &[f32]) -> Vec<u8> 
     buf.extend_from_slice(&header.y_mean.to_le_bytes());
     buf.extend_from_slice(&header.y_std.to_le_bytes());
     buf.push(header.dtype as u8);
+    buf.push(header.temp_head);
     let count = u64::try_from(weights.len()).unwrap_or(0);
     buf.extend_from_slice(&count.to_le_bytes());
 
@@ -100,9 +103,15 @@ pub fn decode_checkpoint(bytes: &[u8]) -> Result<(CheckpointHeader, Vec<f32>), C
         return Err(CheckpointError::new("invalid checkpoint magic (expected SM3W)"));
     }
     let version = read_u32(bytes, 4)?;
-    if version != FORMAT_VERSION {
+    if version != 1 && version != FORMAT_VERSION {
         return Err(CheckpointError::new(format!(
-            "unsupported checkpoint version {version} (expected {FORMAT_VERSION})"
+            "unsupported checkpoint version {version} (expected 1 or {FORMAT_VERSION})"
+        )));
+    }
+    let header_len = if version == 1 { 41 } else { 42 };
+    if bytes.len() < header_len {
+        return Err(CheckpointError::new(format!(
+            "checkpoint truncated (header < {header_len} bytes)"
         )));
     }
     let hidden_dim = read_u32(bytes, 8)?;
@@ -120,15 +129,20 @@ pub fn decode_checkpoint(bytes: &[u8]) -> Result<(CheckpointHeader, Vec<f32>), C
             )));
         }
     };
+    let (temp_head, count_off) = if version == 1 {
+        (0_u8, 33_usize)
+    } else {
+        (bytes[33], 34_usize)
+    };
     let num_params = u64::from_le_bytes(
-        bytes[33..41]
+        bytes[count_off..count_off + 8]
             .try_into()
             .map_err(|_| CheckpointError::new("failed reading param count"))?,
     );
     let count = usize::try_from(num_params)
         .map_err(|_| CheckpointError::new("param count overflows usize"))?;
 
-    let payload = &bytes[41..];
+    let payload = &bytes[header_len..];
     let expected_bytes = match dtype {
         WeightDtype::F32 => count.checked_mul(4),
         WeightDtype::F16 => count.checked_mul(2),
@@ -165,6 +179,7 @@ pub fn decode_checkpoint(bytes: &[u8]) -> Result<(CheckpointHeader, Vec<f32>), C
             y_mean,
             y_std,
             dtype,
+            temp_head,
             num_params,
         },
         weights,
@@ -289,6 +304,7 @@ mod tests {
                 y_mean: -1.25,
                 y_std: 1.45,
                 dtype,
+                temp_head: 2,
                 num_params: 6,
             };
             let bytes = encode_checkpoint(&hdr, &weights);

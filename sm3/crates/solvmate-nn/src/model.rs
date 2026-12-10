@@ -1,22 +1,23 @@
 //! Unified Solvmate 3.0 Siamese antisymmetric solubility model.
 //!
-//! Key architectural improvements over Solvmate 2.0:
+//! Key architectural features:
 //! 1. **Shared Siamese solvent encoder:** one `solvent_encoder` encodes every unique solvent
 //!    component once (`O(N)` instead of `O(N^2)`).
-//! 2. **Exact pairwise antisymmetry:** `delta(u, a -> b) = 0.5 * (phi(u, a, b) - phi(u, b, a))`,
-//!    guaranteeing `delta(u, a -> b) == -delta(u, b -> a)` and `delta(u, a -> a) == 0.0`.
-//! 3. **Arbitrary `k`-component solvent mixtures:** weighted embedding sum `sum_r f_r * z_{s_r}`
-//!    with no dummy `"CO"` placeholder molecule.
-//! 4. **Canonical Kelvin + van 't Hoff temperature encoding:**
-//!    `t1 = (T_K - 298.15) / 50.0` and `t2 = 1000.0 / T_K - 1000.0 / 298.15`.
+//! 2. **Exact pairwise antisymmetry:** `delta(u, (a, Ta) -> (b, Tb)) = -delta(u, (b, Tb) -> (a, Ta))`
+//!    and `delta(u, (a, Ta) -> (a, Ta)) == 0.0`.
+//! 3. **Arbitrary `k`-component solvent mixtures:** weighted embedding sum `sum_r f_r * z_{s_r}`.
+//! 4. **Configurable temperature head (`TempHead`):**
+//!    - `Mlp`: unconstrained 2-layer MLP over `[z_solu, z_solv, t_lin, t_vh]`
+//!    - `VantHoff`: physics-informed 2-parameter van 't Hoff head predicting `(A, B)` per `(solute, solvent)`
+//!    - `Apelblat`: physics-informed 3-parameter orthogonalized Clarke-Glew / Apelblat head predicting `(A, B, C)`
 //! 5. **Joint absolute + pairwise training & weighted least-squares ranking** with optional
 //!    experimental lab anchors.
 
 use std::collections::HashMap;
 
 use solvmate_chem::{
-    DEFAULT_TEMP_K, EDGE_FEAT_DIM, MolGraph, NODE_FEAT_DIM, SolventSpec, featurize_molecule,
-    parse_smiles, to_canonical_smiles,
+    DEFAULT_TEMP_K, EDGE_FEAT_DIM, KELVIN_OFFSET, MolGraph, NODE_FEAT_DIM, SolventSpec,
+    featurize_molecule, parse_smiles, to_canonical_smiles,
 };
 
 use crate::autograd::{Param, Tape, Var};
@@ -27,7 +28,59 @@ use crate::gnn::{BatchedGraph, Linear, MolEncoder};
 use crate::rank::{AnchorObs, PairwiseObs, solve_least_squares};
 use crate::rng::Rng;
 
-/// Encodes canonical temperature in Kelvin into a 2-element physical feature vector:
+/// Conversion factor from van 't Hoff slope `B` (in `log10 S` per `1000/K`) to apparent
+/// enthalpy of solution `dH_sol` in `kJ/mol`: `ln(10) * R = 2.302585093 * 8.314462618`.
+pub const VAN_T_HOFF_KJ_PER_B: f64 = std::f64::consts::LN_10 * 8.314_462_618;
+
+/// Temperature modeling head architecture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum TempHead {
+    /// Baseline unconstrained 2-layer MLP concatenating `[t_lin, t_vh]`.
+    Mlp = 0,
+    /// Physics-informed 2-parameter van 't Hoff head:
+    /// `log10 S(u, v, T) = A(u, v) + B(u, v) * (1000/T0 - 1000/T)`.
+    VantHoff = 1,
+    /// Physics-informed 3-parameter orthogonalized Clarke-Glew / Apelblat head:
+    /// `log10 S(u, v, T) = A(u, v) + B(u, v) * phi1(T) + C(u, v) * phi2(T)`.
+    #[default]
+    Apelblat = 2,
+}
+
+impl TempHead {
+    /// Decodes a checkpoint tag byte into [`TempHead`].
+    #[must_use]
+    pub const fn from_u8(tag: u8) -> Option<Self> {
+        match tag {
+            0 => Some(Self::Mlp),
+            1 => Some(Self::VantHoff),
+            2 => Some(Self::Apelblat),
+            _ => None,
+        }
+    }
+
+    /// Human-readable short name for CLI/logs/JSON.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mlp => "mlp",
+            Self::VantHoff => "vanthoff",
+            Self::Apelblat => "apelblat",
+        }
+    }
+
+    /// Number of thermodynamic parameters output by `abs_fc2` (`1` for `Mlp`, `2` for `VantHoff`, `3` for `Apelblat`).
+    #[must_use]
+    pub const fn thermo_params(self) -> usize {
+        match self {
+            Self::Mlp => 1,
+            Self::VantHoff => 2,
+            Self::Apelblat => 3,
+        }
+    }
+}
+
+/// Encodes canonical temperature in Kelvin into the baseline MLP feature vector:
 /// `[linear_delta_t, vant_hoff_inv_t]`.
 #[must_use]
 pub fn encode_temp_features(temp_k: f32) -> [f32; 2] {
@@ -37,6 +90,17 @@ pub fn encode_temp_features(temp_k: f32) -> [f32; 2] {
     [t_lin, t_vh]
 }
 
+/// Evaluates the orthogonalized Clarke-Glew / Apelblat temperature basis functions centered at `T0 = 298.15 K`:
+/// - `phi1(T) = 1000 / T0 - 1000 / T` (`0` at `T0`, positive for `T > T0`; slope `B` gives `dH_sol = 19.145 * B kJ/mol`)
+/// - `phi2(T) = 50 * (ln(T / T0) + T0 / T - 1)` (`0` and zero derivative at `T0`; pure `dCp` curvature term)
+#[must_use]
+pub fn encode_thermo_basis(temp_k: f32) -> [f32; 2] {
+    let t = temp_k.clamp(100.0, 1000.0);
+    let phi1 = (1000.0 / DEFAULT_TEMP_K) - (1000.0 / t);
+    let phi2 = 50.0 * ((t / DEFAULT_TEMP_K).ln() + (DEFAULT_TEMP_K / t) - 1.0);
+    [phi1, phi2]
+}
+
 /// Configuration for [`SolvmateModel`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelConfig {
@@ -44,6 +108,7 @@ pub struct ModelConfig {
     pub edge_dim: usize,
     pub hidden_dim: usize,
     pub num_layers: usize,
+    pub temp_head: TempHead,
 }
 
 impl Default for ModelConfig {
@@ -53,6 +118,7 @@ impl Default for ModelConfig {
             edge_dim: EDGE_FEAT_DIM,
             hidden_dim: 96,
             num_layers: 3,
+            temp_head: TempHead::Apelblat,
         }
     }
 }
@@ -67,6 +133,18 @@ pub struct RankedSolventResult {
     pub log_s: f64,
     /// Raw absolute head prediction `log10 S` (mol/L) before pairwise least-squares calibration.
     pub abs_log_s: f64,
+    /// Predicted apparent enthalpy of solution `dH_sol` at `25 °C` (`kJ/mol`) for thermodynamic heads.
+    pub dh_sol_kj: Option<f64>,
+}
+
+/// Predicted temperature-dependent solubility curve for one base solvent.
+#[derive(Debug, Clone)]
+pub struct TCurveSeries {
+    pub raw_input: String,
+    /// Predicted `log10 S` (mol/L) at each requested temperature in `temps_c`.
+    pub log_s: Vec<f64>,
+    /// Predicted apparent enthalpy of solution `dH_sol` at `25 °C` (`kJ/mol`), if available.
+    pub dh_sol_kj: Option<f64>,
 }
 
 /// Training mini-batch of pre-featurized unique solutes and solvents plus observation/pair indices.
@@ -78,7 +156,9 @@ pub struct TrainingBatch {
     pub obs_solute_idx: Vec<usize>,
     /// Observation-level solvent index into `solvents` (`0..solvents.num_graphs`).
     pub obs_solvent_idx: Vec<usize>,
-    /// Flattened `[num_obs, 2]` temperature features (`encode_temp_features`).
+    /// Raw temperature in Kelvin for each observation.
+    pub obs_temp_k: Vec<f32>,
+    /// Flattened `[num_obs, 2]` baseline MLP temperature features (`encode_temp_features`).
     pub obs_temp_feats: Vec<f32>,
     /// Ground-truth `log10 S` (mol/L) for each observation.
     pub obs_log_s: Vec<f32>,
@@ -96,10 +176,15 @@ pub struct SolvmateModel {
     pub y_std: f32,
     pub solute_encoder: MolEncoder,
     pub solvent_encoder: MolEncoder,
-    // Absolute head: [z_solu (D), z_solv (D), t_lin, t_vh] -> D -> 1
+    // Absolute/thermo head:
+    //   Mlp:      [z_solu (D), z_solv (D), t_lin, t_vh] -> D -> 1
+    //   VantHoff: [z_solu (D), z_solv (D)]              -> D -> 2 ([A, B])
+    //   Apelblat: [z_solu (D), z_solv (D)]              -> D -> 3 ([A, B, C])
     pub abs_fc1: Linear,
     pub abs_fc2: Linear,
-    // Pairwise head: [z_solu (D), z_solv_a (D), z_solv_b (D), t_a (2), t_b (2)] -> D -> 1
+    // Pairwise head:
+    //   Mlp:               [z_solu (D), z_sa (D), z_sb (D), t_a (2), t_b (2)] -> D -> 1
+    //   VantHoff/Apelblat: [z_solu (D), z_sa (D), z_sb (D)]                   -> D -> 1 (dA at T0)
     pub pair_fc1: Linear,
     pub pair_fc2: Linear,
 }
@@ -113,9 +198,14 @@ impl SolvmateModel {
             MolEncoder::new(config.node_dim, config.edge_dim, d, config.num_layers, rng);
         let solvent_encoder =
             MolEncoder::new(config.node_dim, config.edge_dim, d, config.num_layers, rng);
-        let abs_fc1 = Linear::new(2 * d + 2, d, rng);
-        let abs_fc2 = Linear::new(d, 1, rng);
-        let pair_fc1 = Linear::new(3 * d + 4, d, rng);
+        let (abs_in_dim, abs_out_dim, pair_in_dim) = match config.temp_head {
+            TempHead::Mlp => (2 * d + 2, 1, 3 * d + 4),
+            TempHead::VantHoff => (2 * d, 2, 3 * d),
+            TempHead::Apelblat => (2 * d, 3, 3 * d),
+        };
+        let abs_fc1 = Linear::new(abs_in_dim, d, rng);
+        let abs_fc2 = Linear::new(d, abs_out_dim, rng);
+        let pair_fc1 = Linear::new(pair_in_dim, d, rng);
         let pair_fc2 = Linear::new(d, 1, rng);
         Self {
             config,
@@ -193,6 +283,7 @@ impl SolvmateModel {
             y_mean: self.y_mean,
             y_std: self.y_std,
             dtype,
+            temp_head: self.config.temp_head as u8,
             num_params: u64::try_from(flat.len()).unwrap_or(0),
         };
         encode_checkpoint(&hdr, &flat)
@@ -205,22 +296,27 @@ impl SolvmateModel {
     /// Returns [`CheckpointError`] if the binary payload is malformed or parameter count disagrees.
     pub fn from_checkpoint_bytes(bytes: &[u8]) -> Result<Self, CheckpointError> {
         let (hdr, weights) = decode_checkpoint(bytes)?;
+        let temp_head = TempHead::from_u8(hdr.temp_head).ok_or_else(|| CheckpointError {
+            message: format!("unknown temperature head tag {}", hdr.temp_head),
+        })?;
         let config = ModelConfig {
             node_dim: hdr.node_dim as usize,
             edge_dim: hdr.edge_dim as usize,
             hidden_dim: hdr.hidden_dim as usize,
             num_layers: hdr.num_layers as usize,
+            temp_head,
         };
         let mut rng = Rng::new(0);
         let mut model = Self::new(config, hdr.y_mean, hdr.y_std, &mut rng);
         if model.num_params() != weights.len() {
             return Err(CheckpointError {
                 message: format!(
-                    "checkpoint has {} weights, expected {} for hidden_dim={}, layers={}",
+                    "checkpoint has {} weights, expected {} for hidden_dim={}, layers={}, temp_head={}",
                     weights.len(),
                     model.num_params(),
                     config.hidden_dim,
-                    config.num_layers
+                    config.num_layers,
+                    config.temp_head.as_str()
                 ),
             });
         }
@@ -237,6 +333,7 @@ impl SolvmateModel {
     /// `(total_loss_var, abs_loss_val, pair_loss_val, param_vars)`.
     ///
     /// Every unique solute and solvent in the batch is encoded **once** by its `GINEConv` encoder.
+    #[allow(clippy::too_many_lines)]
     pub fn forward_training_batch(
         &self,
         tape: &mut Tape,
@@ -251,13 +348,48 @@ impl SolvmateModel {
         let n_obs = batch.obs_solute_idx.len();
         let z_obs_solu = tape.gather(z_solu_all, &batch.obs_solute_idx);
         let z_obs_solv = tape.gather(z_solv_all, &batch.obs_solvent_idx);
-        let t_obs = tape.input(n_obs, 2, batch.obs_temp_feats.clone());
 
-        // 1. Absolute head
-        let abs_in = tape.concat_cols(&[z_obs_solu, z_obs_solv, t_obs]);
-        let abs_h = self.abs_fc1.forward(tape, abs_in, &mut pvars);
-        let abs_h_act = tape.silu(abs_h);
-        let abs_pred = self.abs_fc2.forward(tape, abs_h_act, &mut pvars);
+        // 1. Absolute / Thermodynamic head
+        let (abs_pred, t_obs_opt, t_shift_opt) = match self.config.temp_head {
+            TempHead::Mlp => {
+                let t_obs = tape.input(n_obs, 2, batch.obs_temp_feats.clone());
+                let abs_in = tape.concat_cols(&[z_obs_solu, z_obs_solv, t_obs]);
+                let abs_h = self.abs_fc1.forward(tape, abs_in, &mut pvars);
+                let abs_h_act = tape.silu(abs_h);
+                let pred = self.abs_fc2.forward(tape, abs_h_act, &mut pvars);
+                (pred, Some(t_obs), None)
+            }
+            TempHead::VantHoff | TempHead::Apelblat => {
+                let k = self.config.temp_head.thermo_params();
+                let abs_in = tape.concat_cols(&[z_obs_solu, z_obs_solv]);
+                let abs_h = self.abs_fc1.forward(tape, abs_in, &mut pvars);
+                let abs_h_act = tape.silu(abs_h);
+                let abc = self.abs_fc2.forward(tape, abs_h_act, &mut pvars);
+
+                let mut phi_abs_data = Vec::with_capacity(n_obs * k);
+                let mut phi_shift_data = Vec::with_capacity(n_obs * k);
+                for &tk in &batch.obs_temp_k {
+                    let [phi1, phi2] = encode_thermo_basis(tk);
+                    phi_abs_data.push(1.0);
+                    phi_abs_data.push(phi1);
+                    phi_shift_data.push(0.0);
+                    phi_shift_data.push(phi1);
+                    if k == 3 {
+                        phi_abs_data.push(phi2);
+                        phi_shift_data.push(phi2);
+                    }
+                }
+                let phi_abs = tape.input(n_obs, k, phi_abs_data);
+                let phi_shift = tape.input(n_obs, k, phi_shift_data);
+                let ones = tape.input(k, 1, vec![1.0_f32; k]);
+
+                let abs_terms = tape.mul(abc, phi_abs);
+                let pred = tape.matmul(abs_terms, ones);
+                let shift_terms = tape.mul(abc, phi_shift);
+                let t_shift = tape.matmul(shift_terms, ones);
+                (pred, None, Some(t_shift))
+            }
+        };
 
         let abs_targets_norm: Vec<f32> = batch
             .obs_log_s
@@ -269,12 +401,11 @@ impl SolvmateModel {
 
         // 2. Antisymmetric pairwise head
         let (pair_loss, pair_loss_val) = if batch.pairs.is_empty() {
-            // Register pair head params on tape so pvars.len() always matches params().len().
-            let dummy_in = tape.input(
-                1,
-                3 * self.config.hidden_dim + 4,
-                vec![0.0; 3 * self.config.hidden_dim + 4],
-            );
+            let pair_in_dim = match self.config.temp_head {
+                TempHead::Mlp => 3 * self.config.hidden_dim + 4,
+                TempHead::VantHoff | TempHead::Apelblat => 3 * self.config.hidden_dim,
+            };
+            let dummy_in = tape.input(1, pair_in_dim, vec![0.0; pair_in_dim]);
             let dh = self.pair_fc1.forward(tape, dummy_in, &mut pvars);
             let _ = self.pair_fc2.forward(tape, dh, &mut pvars);
             (None, 0.0)
@@ -285,14 +416,21 @@ impl SolvmateModel {
             let z_p_solu = tape.gather(z_obs_solu, &idx_a);
             let z_p_sa = tape.gather(z_obs_solv, &idx_a);
             let z_p_sb = tape.gather(z_obs_solv, &idx_b);
-            let t_p_a = tape.gather(t_obs, &idx_a);
-            let t_p_b = tape.gather(t_obs, &idx_b);
 
-            // Stack [ab; ba] in one batched pair_fc1/pair_fc2 call so AMX runs at 2x batch width!
-            let pair_ab_in = tape.concat_cols(&[z_p_solu, z_p_sa, z_p_sb, t_p_a, t_p_b]);
-            let pair_ba_in = tape.concat_cols(&[z_p_solu, z_p_sb, z_p_sa, t_p_b, t_p_a]);
+            let (pair_ab_in, pair_ba_in) = if let Some(t_obs) = t_obs_opt {
+                let t_p_a = tape.gather(t_obs, &idx_a);
+                let t_p_b = tape.gather(t_obs, &idx_b);
+                (
+                    tape.concat_cols(&[z_p_solu, z_p_sa, z_p_sb, t_p_a, t_p_b]),
+                    tape.concat_cols(&[z_p_solu, z_p_sb, z_p_sa, t_p_b, t_p_a]),
+                )
+            } else {
+                (
+                    tape.concat_cols(&[z_p_solu, z_p_sa, z_p_sb]),
+                    tape.concat_cols(&[z_p_solu, z_p_sb, z_p_sa]),
+                )
+            };
 
-            // Register pair_fc1/pair_fc2 weights once via shared Vars:
             let w1 = tape.param(&self.pair_fc1.weight);
             let b1 = tape.param(&self.pair_fc1.bias);
             let w2 = tape.param(&self.pair_fc2.weight);
@@ -305,7 +443,20 @@ impl SolvmateModel {
             let phi_ab = eval_pair_mlp(tape, pair_ab_in, w1, b1, w2, b2);
             let phi_ba = eval_pair_mlp(tape, pair_ba_in, w1, b1, w2, b2);
             let diff = tape.sub(phi_ab, phi_ba);
-            let delta_pred = tape.scale(diff, 0.5);
+            let delta_ref = tape.scale(diff, 0.5);
+
+            // For thermodynamic heads, add exact temperature shift:
+            //   delta((a, Ta) -> (b, Tb)) = dA(a -> b) + t_shift(b, Tb) - t_shift(a, Ta)
+            // When solvent a == b, dA(a -> a) == 0 identically, so within-solvent T-pairs
+            // directly supervise solvent-specific B(u, a) (dH_sol) and C(u, a) (dCp)!
+            let delta_pred = if let Some(t_shift) = t_shift_opt {
+                let ts_a = tape.gather(t_shift, &idx_a);
+                let ts_b = tape.gather(t_shift, &idx_b);
+                let delta_t = tape.sub(ts_b, ts_a);
+                tape.add(delta_ref, delta_t)
+            } else {
+                delta_ref
+            };
 
             let pair_targets_norm: Vec<f32> = batch
                 .pairs
@@ -328,30 +479,150 @@ impl SolvmateModel {
         (total_loss, abs_loss_val, pair_loss_val, pvars)
     }
 
-    /// Predicts absolute `log10 S` and pairwise `delta log10 S` (`s[b] - s[a]`) for 1 solute
-    /// across `solvents` (supporting arbitrary `k`-component mixtures and temperatures),
-    /// then calibrates final `log10 S` via weighted least-squares.
-    ///
-    /// Each unique solvent component is encoded **once** (`O(N)` GNN passes).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error string if the solute or any solvent component SMILES fails to parse.
-    #[allow(clippy::too_many_lines)]
-    pub fn rank_solvents(
+    /// Evaluates the absolute/thermodynamic head on `n` conditions sharing `z_solu`,
+    /// returning `(abs_log_s, t_shift_norm, dh_sol_kj_opts)`.
+    pub(crate) fn eval_abs_head_batch(
+        &self,
+        tape: &mut Tape,
+        z_solu: &[f32],
+        z_conds: &[f32],
+        temps_k: &[f32],
+    ) -> (Vec<f64>, Vec<f64>, Vec<Option<f64>>) {
+        let d = self.config.hidden_dim;
+        let n = temps_k.len();
+        let mut unused = Vec::new();
+
+        match self.config.temp_head {
+            TempHead::Mlp => {
+                let mut abs_in_data = Vec::with_capacity(n * (2 * d + 2));
+                for (i, &tk) in temps_k.iter().enumerate() {
+                    abs_in_data.extend_from_slice(z_solu);
+                    abs_in_data.extend_from_slice(&z_conds[i * d..(i + 1) * d]);
+                    abs_in_data.extend_from_slice(&encode_temp_features(tk));
+                }
+                let abs_in = tape.input(n, 2 * d + 2, abs_in_data);
+                let h = self.abs_fc1.forward(tape, abs_in, &mut unused);
+                let act = tape.silu(h);
+                let out = self.abs_fc2.forward(tape, act, &mut unused);
+                let abs_preds: Vec<f64> = tape
+                    .data(out)
+                    .iter()
+                    .map(|&v| f64::from(v * self.y_std + self.y_mean))
+                    .collect();
+                (abs_preds, vec![0.0; n], vec![None; n])
+            }
+            TempHead::VantHoff | TempHead::Apelblat => {
+                let k = self.config.temp_head.thermo_params();
+                let mut abs_in_data = Vec::with_capacity(n * (2 * d));
+                for i in 0..n {
+                    abs_in_data.extend_from_slice(z_solu);
+                    abs_in_data.extend_from_slice(&z_conds[i * d..(i + 1) * d]);
+                }
+                let abs_in = tape.input(n, 2 * d, abs_in_data);
+                let h = self.abs_fc1.forward(tape, abs_in, &mut unused);
+                let act = tape.silu(h);
+                let abc_var = self.abs_fc2.forward(tape, act, &mut unused);
+                let abc = tape.data(abc_var);
+
+                let mut abs_preds = Vec::with_capacity(n);
+                let mut t_shifts = Vec::with_capacity(n);
+                let mut dh_opts = Vec::with_capacity(n);
+                for (i, &tk) in temps_k.iter().enumerate() {
+                    let row = &abc[i * k..(i + 1) * k];
+                    let a_norm = f64::from(row[0]);
+                    let b_norm = f64::from(row[1]);
+                    let c_norm = if k == 3 { f64::from(row[2]) } else { 0.0 };
+                    let [phi1, phi2] = encode_thermo_basis(tk);
+                    let shift_norm = b_norm * f64::from(phi1) + c_norm * f64::from(phi2);
+                    let y_log_s = (a_norm + shift_norm) * f64::from(self.y_std) + f64::from(self.y_mean);
+                    let dh_kj = b_norm * f64::from(self.y_std) * VAN_T_HOFF_KJ_PER_B;
+                    abs_preds.push(y_log_s);
+                    t_shifts.push(shift_norm);
+                    dh_opts.push(Some(dh_kj));
+                }
+                (abs_preds, t_shifts, dh_opts)
+            }
+        }
+    }
+
+    /// Evaluates antisymmetric pairwise `delta log10 S` (`s[j] - s[i]`) for `pair_indices`.
+    pub(crate) fn eval_pair_deltas_batch(
+        &self,
+        tape: &mut Tape,
+        z_solu: &[f32],
+        z_conds: &[f32],
+        temps_k: &[f32],
+        t_shifts_norm: &[f64],
+        pair_indices: &[(usize, usize)],
+    ) -> Vec<f64> {
+        if pair_indices.is_empty() {
+            return Vec::new();
+        }
+        let d = self.config.hidden_dim;
+        let num_pairs = pair_indices.len();
+        let use_mlp_t = self.config.temp_head == TempHead::Mlp;
+        let row_dim = if use_mlp_t { 3 * d + 4 } else { 3 * d };
+
+        let mut ab_data = Vec::with_capacity(num_pairs * row_dim);
+        let mut ba_data = Vec::with_capacity(num_pairs * row_dim);
+        for &(i, j) in pair_indices {
+            let zi = &z_conds[i * d..(i + 1) * d];
+            let zj = &z_conds[j * d..(j + 1) * d];
+
+            ab_data.extend_from_slice(z_solu);
+            ab_data.extend_from_slice(zi);
+            ab_data.extend_from_slice(zj);
+            if use_mlp_t {
+                ab_data.extend_from_slice(&encode_temp_features(temps_k[i]));
+                ab_data.extend_from_slice(&encode_temp_features(temps_k[j]));
+            }
+
+            ba_data.extend_from_slice(z_solu);
+            ba_data.extend_from_slice(zj);
+            ba_data.extend_from_slice(zi);
+            if use_mlp_t {
+                ba_data.extend_from_slice(&encode_temp_features(temps_k[j]));
+                ba_data.extend_from_slice(&encode_temp_features(temps_k[i]));
+            }
+        }
+
+        let w1 = tape.param(&self.pair_fc1.weight);
+        let b1 = tape.param(&self.pair_fc1.bias);
+        let w2 = tape.param(&self.pair_fc2.weight);
+        let b2 = tape.param(&self.pair_fc2.bias);
+        let ab_in = tape.input(num_pairs, row_dim, ab_data);
+        let ba_in = tape.input(num_pairs, row_dim, ba_data);
+        let phi_ab = eval_pair_mlp(tape, ab_in, w1, b1, w2, b2);
+        let phi_ba = eval_pair_mlp(tape, ba_in, w1, b1, w2, b2);
+        let ab_vals = tape.data(phi_ab);
+        let ba_vals = tape.data(phi_ba);
+
+        let y_std = f64::from(self.y_std);
+        pair_indices
+            .iter()
+            .enumerate()
+            .map(|(p_idx, &(i, j))| {
+                let delta_ref = 0.5 * f64::from(ab_vals[p_idx] - ba_vals[p_idx]);
+                let delta_t = if use_mlp_t {
+                    0.0
+                } else {
+                    t_shifts_norm[j] - t_shifts_norm[i]
+                };
+                (delta_ref + delta_t) * y_std
+            })
+            .collect()
+    }
+
+    /// Encodes one solute and pooled embeddings for all `solvents` (`O(M)` unique GNN passes).
+    fn encode_solute_and_solvents(
         &self,
         solute_smiles: &str,
         solvents: &[SolventSpec],
-        experimental_anchors: &[AnchorObs],
-    ) -> Result<Vec<RankedSolventResult>, String> {
-        if solvents.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let solu_mol = parse_smiles(solute_smiles).map_err(|e| format!("invalid solute SMILES: {e}"))?;
+    ) -> Result<(Vec<f32>, Vec<f32>), String> {
+        let solu_mol =
+            parse_smiles(solute_smiles).map_err(|e| format!("invalid solute SMILES: {e}"))?;
         let solu_graph = featurize_molecule(&solu_mol);
 
-        // Deduplicate all unique solvent component SMILES across all mixtures.
         let mut smi_to_idx: HashMap<String, usize> = HashMap::new();
         let mut unique_graphs: Vec<MolGraph> = Vec::new();
         let mut cond_components: Vec<Vec<(usize, f32)>> = Vec::with_capacity(solvents.len());
@@ -379,9 +650,10 @@ impl SolvmateModel {
         let mut tape = Tape::new_inference();
         let mut unused_pvars = Vec::new();
 
-        // 1. Encode 1 solute + M unique solvent components ONCE (O(M) GNN passes!)
         let solu_batch = BatchedGraph::from_graphs(&[&solu_graph]);
-        let z_solu_var = self.solute_encoder.forward(&mut tape, &solu_batch, &mut unused_pvars);
+        let z_solu_var = self
+            .solute_encoder
+            .forward(&mut tape, &solu_batch, &mut unused_pvars);
         let z_solu = tape.data(z_solu_var).to_vec();
 
         let unique_refs: Vec<&MolGraph> = unique_graphs.iter().collect();
@@ -391,11 +663,9 @@ impl SolvmateModel {
             .forward(&mut tape, &solv_batch, &mut unused_pvars);
         let z_unique = tape.data(z_unique_var).to_vec();
 
-        // 2. Pool arbitrary k-component solvent mixtures: z_mix = sum_r f_r * z_{s_r}
         let n = solvents.len();
         let mut z_conds = vec![0.0_f32; n * d];
-        let mut t_conds = Vec::with_capacity(n * 2);
-        for (i, (spec, comps)) in solvents.iter().zip(&cond_components).enumerate() {
+        for (i, comps) in cond_components.iter().enumerate() {
             let dst = &mut z_conds[i * d..(i + 1) * d];
             for &(u_idx, frac) in comps {
                 let src = &z_unique[u_idx * d..(u_idx + 1) * d];
@@ -403,65 +673,55 @@ impl SolvmateModel {
                     dst[c] += frac * src[c];
                 }
             }
-            t_conds.extend_from_slice(&encode_temp_features(spec.temp_k));
+        }
+        Ok((z_solu, z_conds))
+    }
+
+    /// Predicts absolute `log10 S` and pairwise `delta log10 S` (`s[b] - s[a]`) for 1 solute
+    /// across `solvents` (supporting arbitrary `k`-component mixtures and temperatures),
+    /// then calibrates final `log10 S` via weighted least-squares.
+    ///
+    /// Each unique solvent component is encoded **once** (`O(N)` GNN passes).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if the solute or any solvent component SMILES fails to parse.
+    pub fn rank_solvents(
+        &self,
+        solute_smiles: &str,
+        solvents: &[SolventSpec],
+        experimental_anchors: &[AnchorObs],
+    ) -> Result<Vec<RankedSolventResult>, String> {
+        if solvents.is_empty() {
+            return Ok(Vec::new());
         }
 
-        // 3. Absolute head predictions for all N conditions
-        let mut abs_in_data = Vec::with_capacity(n * (2 * d + 2));
-        for i in 0..n {
-            abs_in_data.extend_from_slice(&z_solu);
-            abs_in_data.extend_from_slice(&z_conds[i * d..(i + 1) * d]);
-            abs_in_data.extend_from_slice(&t_conds[i * 2..(i + 1) * 2]);
-        }
-        let abs_in = tape.input(n, 2 * d + 2, abs_in_data);
-        let abs_h = self.abs_fc1.forward(&mut tape, abs_in, &mut unused_pvars);
-        let abs_act = tape.silu(abs_h);
-        let abs_out = self.abs_fc2.forward(&mut tape, abs_act, &mut unused_pvars);
-        let abs_preds: Vec<f64> = tape
-            .data(abs_out)
-            .iter()
-            .map(|&v| f64::from(v * self.y_std + self.y_mean))
-            .collect();
+        let (z_solu, z_conds) = self.encode_solute_and_solvents(solute_smiles, solvents)?;
+        let n = solvents.len();
+        let temps_k: Vec<f32> = solvents.iter().map(|s| s.temp_k).collect();
 
-        // 4. Antisymmetric pairwise predictions over upper triangle i < j (cuts work in half!)
+        let mut tape = Tape::new_inference();
+        let (abs_preds, t_shifts_norm, dh_opts) =
+            self.eval_abs_head_batch(&mut tape, &z_solu, &z_conds, &temps_k);
+
         let mut pairs_obs = Vec::with_capacity(n * n.saturating_sub(1) / 2);
         if n >= 2 {
-            let num_pairs = n * (n - 1) / 2;
-            let row_dim = 3 * d + 4;
-            let mut ab_data = Vec::with_capacity(num_pairs * row_dim);
-            let mut ba_data = Vec::with_capacity(num_pairs * row_dim);
-            let mut pair_indices = Vec::with_capacity(num_pairs);
-
+            let mut pair_indices = Vec::with_capacity(n * (n - 1) / 2);
             for i in 0..n {
                 for j in (i + 1)..n {
                     pair_indices.push((i, j));
-                    ab_data.extend_from_slice(&z_solu);
-                    ab_data.extend_from_slice(&z_conds[i * d..(i + 1) * d]);
-                    ab_data.extend_from_slice(&z_conds[j * d..(j + 1) * d]);
-                    ab_data.extend_from_slice(&t_conds[i * 2..(i + 1) * 2]);
-                    ab_data.extend_from_slice(&t_conds[j * 2..(j + 1) * 2]);
-
-                    ba_data.extend_from_slice(&z_solu);
-                    ba_data.extend_from_slice(&z_conds[j * d..(j + 1) * d]);
-                    ba_data.extend_from_slice(&z_conds[i * d..(i + 1) * d]);
-                    ba_data.extend_from_slice(&t_conds[j * 2..(j + 1) * 2]);
-                    ba_data.extend_from_slice(&t_conds[i * 2..(i + 1) * 2]);
                 }
             }
-
-            let w1 = tape.param(&self.pair_fc1.weight);
-            let b1 = tape.param(&self.pair_fc1.bias);
-            let w2 = tape.param(&self.pair_fc2.weight);
-            let b2 = tape.param(&self.pair_fc2.bias);
-            let ab_in = tape.input(num_pairs, row_dim, ab_data);
-            let ba_in = tape.input(num_pairs, row_dim, ba_data);
-            let phi_ab = eval_pair_mlp(&mut tape, ab_in, w1, b1, w2, b2);
-            let phi_ba = eval_pair_mlp(&mut tape, ba_in, w1, b1, w2, b2);
-            let ab_vals = tape.data(phi_ab);
-            let ba_vals = tape.data(phi_ba);
-
-            for (p_idx, &(i, j)) in pair_indices.iter().enumerate() {
-                let delta = 0.5 * f64::from(ab_vals[p_idx] - ba_vals[p_idx]) * f64::from(self.y_std);
+            tape.clear();
+            let deltas = self.eval_pair_deltas_batch(
+                &mut tape,
+                &z_solu,
+                &z_conds,
+                &temps_k,
+                &t_shifts_norm,
+                &pair_indices,
+            );
+            for (&(i, j), delta) in pair_indices.iter().zip(deltas) {
                 pairs_obs.push(PairwiseObs {
                     idx_a: i,
                     idx_b: j,
@@ -471,11 +731,6 @@ impl SolvmateModel {
             }
         }
 
-        // 5. Weighted least-squares calibration:
-        //    - If the user supplied experimental anchors, anchor directly to them (avoiding
-        //      crystal-lattice offset bias from absolute predictions).
-        //    - Otherwise anchor weakly to the model's absolute predictions so relative rankings
-        //      from the pairwise head dominate while absolute levels stay grounded in mol/L.
         let anchors: Vec<AnchorObs> = if experimental_anchors.is_empty() {
             abs_preds
                 .iter()
@@ -501,6 +756,204 @@ impl SolvmateModel {
                 temp_k: spec.temp_k,
                 log_s: calibrated[i],
                 abs_log_s: abs_preds[i],
+                dh_sol_kj: dh_opts[i],
+            })
+            .collect())
+    }
+
+    /// Predicts temperature-dependent solubility curves over `temps_c` for `base_solvents`.
+    ///
+    /// For thermodynamic heads (`VantHoff` / `Apelblat`), evaluates the GNN and pairwise
+    /// ranker **once** per base solvent (analytical curve evaluation across all `temps_c`),
+    /// running ~10–30× faster than an expanded grid while guaranteeing smooth physics.
+    ///
+    /// `anchor_specs` are optional experimental anchors `(SolventSpec_with_temp, log_s)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if SMILES parsing fails.
+    #[allow(clippy::too_many_lines)]
+    pub fn predict_t_curves(
+        &self,
+        solute_smiles: &str,
+        base_solvents: &[SolventSpec],
+        temps_c: &[i32],
+        anchor_specs: &[(SolventSpec, f64)],
+    ) -> Result<Vec<TCurveSeries>, String> {
+        if base_solvents.is_empty() || temps_c.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        if self.config.temp_head == TempHead::Mlp {
+            let mut expanded = Vec::with_capacity(base_solvents.len() * temps_c.len() + anchor_specs.len());
+            for base in base_solvents {
+                for &tc in temps_c {
+                    let mut s = base.clone();
+                    #[allow(clippy::cast_precision_loss)]
+                    {
+                        s.temp_k = (tc as f32) + KELVIN_OFFSET;
+                    }
+                    expanded.push(s);
+                }
+            }
+            let mut anchors = Vec::with_capacity(anchor_specs.len());
+            for (aspec, log_s) in anchor_specs {
+                let idx = expanded
+                    .iter()
+                    .position(|s| {
+                        s.components == aspec.components && (s.temp_k - aspec.temp_k).abs() < 0.5
+                    })
+                    .unwrap_or_else(|| {
+                        let next = expanded.len();
+                        expanded.push(aspec.clone());
+                        next
+                    });
+                anchors.push(AnchorObs {
+                    idx,
+                    log_s: *log_s,
+                    weight: 100.0,
+                });
+            }
+            let ranked = self.rank_solvents(solute_smiles, &expanded, &anchors)?;
+            let n_t = temps_c.len();
+            return Ok(base_solvents
+                .iter()
+                .enumerate()
+                .map(|(s_idx, base)| {
+                    let vals = (0..n_t).map(|t_idx| ranked[s_idx * n_t + t_idx].log_s).collect();
+                    TCurveSeries {
+                        raw_input: base.raw_input.clone(),
+                        log_s: vals,
+                        dh_sol_kj: None,
+                    }
+                })
+                .collect());
+        }
+
+        // Fast analytical path for VantHoff / Apelblat!
+        // Include any anchor solvents not already in `base_solvents` so calibration works seamlessly.
+        let mut all_solvents = base_solvents.to_vec();
+        let mut anchor_refs: Vec<(usize, f32, f64)> = Vec::with_capacity(anchor_specs.len());
+        for (aspec, log_s) in anchor_specs {
+            let idx = all_solvents
+                .iter()
+                .position(|s| s.components == aspec.components)
+                .unwrap_or_else(|| {
+                    let next = all_solvents.len();
+                    all_solvents.push(aspec.clone());
+                    next
+                });
+            anchor_refs.push((idx, aspec.temp_k, *log_s));
+        }
+
+        let n = all_solvents.len();
+        let (z_solu, z_conds) = self.encode_solute_and_solvents(solute_smiles, &all_solvents)?;
+        let d = self.config.hidden_dim;
+        let k = self.config.temp_head.thermo_params();
+
+        // 1. Predict (A, B, C) once per base solvent
+        let mut tape = Tape::new_inference();
+        let mut unused = Vec::new();
+        let mut abs_in_data = Vec::with_capacity(n * 2 * d);
+        for i in 0..n {
+            abs_in_data.extend_from_slice(&z_solu);
+            abs_in_data.extend_from_slice(&z_conds[i * d..(i + 1) * d]);
+        }
+        let abs_in = tape.input(n, 2 * d, abs_in_data);
+        let h = self.abs_fc1.forward(&mut tape, abs_in, &mut unused);
+        let act = tape.silu(h);
+        let abc_var = self.abs_fc2.forward(&mut tape, act, &mut unused);
+        let abc_raw = tape.data(abc_var).to_vec();
+
+        let y_std = f64::from(self.y_std);
+        let y_mean = f64::from(self.y_mean);
+        let mut a_ref = Vec::with_capacity(n);
+        let mut b_phys = Vec::with_capacity(n);
+        let mut c_phys = Vec::with_capacity(n);
+        for i in 0..n {
+            let row = &abc_raw[i * k..(i + 1) * k];
+            a_ref.push(f64::from(row[0]) * y_std + y_mean);
+            b_phys.push(f64::from(row[1]) * y_std);
+            c_phys.push(if k == 3 { f64::from(row[2]) * y_std } else { 0.0 });
+        }
+
+        // 2. Pairwise reference differences dA(i -> j) at T0 once per unique solvent pair
+        let mut pairs_obs = Vec::with_capacity(n * n.saturating_sub(1) / 2);
+        if n >= 2 {
+            let mut pair_indices = Vec::with_capacity(n * (n - 1) / 2);
+            for i in 0..n {
+                for j in (i + 1)..n {
+                    pair_indices.push((i, j));
+                }
+            }
+            let temps_ref = vec![DEFAULT_TEMP_K; n];
+            let zeros = vec![0.0_f64; n];
+            tape.clear();
+            let deltas = self.eval_pair_deltas_batch(
+                &mut tape,
+                &z_solu,
+                &z_conds,
+                &temps_ref,
+                &zeros,
+                &pair_indices,
+            );
+            for (&(i, j), delta) in pair_indices.iter().zip(deltas) {
+                pairs_obs.push(PairwiseObs {
+                    idx_a: i,
+                    idx_b: j,
+                    delta_log_s: delta,
+                    weight: 1.0,
+                });
+            }
+        }
+
+        // 3. Shift experimental anchors to reference temperature T0 and solve N x N LS
+        let anchors: Vec<AnchorObs> = if anchor_refs.is_empty() {
+            a_ref
+                .iter()
+                .enumerate()
+                .map(|(i, &val)| AnchorObs {
+                    idx: i,
+                    log_s: val,
+                    weight: 0.25,
+                })
+                .collect()
+        } else {
+            anchor_refs
+                .iter()
+                .map(|&(idx, tk, y_meas)| {
+                    let [phi1, phi2] = encode_thermo_basis(tk);
+                    let shift = b_phys[idx] * f64::from(phi1) + c_phys[idx] * f64::from(phi2);
+                    AnchorObs {
+                        idx,
+                        log_s: y_meas - shift,
+                        weight: 100.0,
+                    }
+                })
+                .collect()
+        };
+
+        let a_cal = solve_least_squares(n, &pairs_obs, &anchors).unwrap_or(a_ref);
+
+        // 4. Evaluate analytical curves across all temps_c
+        Ok(base_solvents
+            .iter()
+            .enumerate()
+            .map(|(i, base)| {
+                let log_s = temps_c
+                    .iter()
+                    .map(|&tc| {
+                        #[allow(clippy::cast_precision_loss)]
+                        let tk = (tc as f32) + KELVIN_OFFSET;
+                        let [phi1, phi2] = encode_thermo_basis(tk);
+                        a_cal[i] + b_phys[i] * f64::from(phi1) + c_phys[i] * f64::from(phi2)
+                    })
+                    .collect();
+                TCurveSeries {
+                    raw_input: base.raw_input.clone(),
+                    log_s,
+                    dh_sol_kj: Some(b_phys[i] * VAN_T_HOFF_KJ_PER_B),
+                }
             })
             .collect())
     }
@@ -522,43 +975,62 @@ mod tests {
 
     #[test]
     fn pairwise_head_is_strictly_antisymmetric_and_checkpoint_roundtrips() {
-        let mut rng = Rng::new(77);
-        let cfg = ModelConfig {
-            hidden_dim: 16,
-            num_layers: 2,
-            ..ModelConfig::default()
-        };
-        let model = SolvmateModel::new(cfg, -1.5, 1.2, &mut rng);
+        for temp_head in [TempHead::Mlp, TempHead::VantHoff, TempHead::Apelblat] {
+            let mut rng = Rng::new(77);
+            let cfg = ModelConfig {
+                hidden_dim: 16,
+                num_layers: 2,
+                temp_head,
+                ..ModelConfig::default()
+            };
+            let model = SolvmateModel::new(cfg, -1.5, 1.2, &mut rng);
 
-        // Save to f16 checkpoint and reload
-        let bytes = model.to_checkpoint_bytes(WeightDtype::F16);
-        let reloaded = SolvmateModel::from_checkpoint_bytes(&bytes)
-            .unwrap_or_else(|e| panic!("reload failed: {e}"));
+            // Save to f16 checkpoint and reload
+            let bytes = model.to_checkpoint_bytes(WeightDtype::F16);
+            let reloaded = SolvmateModel::from_checkpoint_bytes(&bytes)
+                .unwrap_or_else(|e| panic!("reload failed for {temp_head:?}: {e}"));
+            assert_eq!(reloaded.config.temp_head, temp_head);
 
-        let solvents = [
-            parse_solvent_entry("ethanol").unwrap_or_else(|e| panic!("{e}")),
-            parse_solvent_entry("water").unwrap_or_else(|e| panic!("{e}")),
-            parse_solvent_entry("EtOH / Wasser 1:1 40C").unwrap_or_else(|e| panic!("{e}")),
-            parse_solvent_entry("MeOH : DCM : H2O = 10 : 10 : 1").unwrap_or_else(|e| panic!("{e}")),
-        ];
+            let solvents = [
+                parse_solvent_entry("ethanol").unwrap_or_else(|e| panic!("{e}")),
+                parse_solvent_entry("water").unwrap_or_else(|e| panic!("{e}")),
+                parse_solvent_entry("EtOH / Wasser 1:1 40C").unwrap_or_else(|e| panic!("{e}")),
+                parse_solvent_entry("MeOH : DCM : H2O = 10 : 10 : 1")
+                    .unwrap_or_else(|e| panic!("{e}")),
+            ];
 
-        // Aspirin (PubChem CID 2244, BigSolDB v2.2)
-        let r1 = reloaded
-            .rank_solvents("CC(=O)Oc1ccccc1C(=O)O", &solvents, &[])
-            .unwrap_or_else(|e| panic!("{e}"));
-        let rev_solvents: Vec<_> = solvents.iter().cloned().rev().collect();
-        let r2 = reloaded
-            .rank_solvents("CC(=O)Oc1ccccc1C(=O)O", &rev_solvents, &[])
-            .unwrap_or_else(|e| panic!("{e}"));
+            // Aspirin (PubChem CID 2244, BigSolDB v2.2)
+            let r1 = reloaded
+                .rank_solvents("CC(=O)Oc1ccccc1C(=O)O", &solvents, &[])
+                .unwrap_or_else(|e| panic!("{e}"));
+            let rev_solvents: Vec<_> = solvents.iter().cloned().rev().collect();
+            let r2 = reloaded
+                .rank_solvents("CC(=O)Oc1ccccc1C(=O)O", &rev_solvents, &[])
+                .unwrap_or_else(|e| panic!("{e}"));
 
-        // Ranking must be 100% invariant to input solvent ordering!
-        for (row1, row2) in r1.iter().zip(r2.iter().rev()) {
-            assert!(
-                (row1.log_s - row2.log_s).abs() < 1e-4,
-                "order dependence detected: {} vs {}",
-                row1.log_s,
-                row2.log_s
-            );
+            // Ranking must be 100% invariant to input solvent ordering!
+            for (row1, row2) in r1.iter().zip(r2.iter().rev()) {
+                assert!(
+                    (row1.log_s - row2.log_s).abs() < 1e-4,
+                    "order dependence detected for {temp_head:?}: {} vs {}",
+                    row1.log_s,
+                    row2.log_s
+                );
+            }
+
+            // Analytical T-curve matches rank_solvents on thermodynamic heads
+            let base = [
+                parse_solvent_entry("ethanol").unwrap_or_else(|e| panic!("{e}")),
+                parse_solvent_entry("water").unwrap_or_else(|e| panic!("{e}")),
+            ];
+            let curves = reloaded
+                .predict_t_curves("CC(=O)Oc1ccccc1C(=O)O", &base, &[0, 25, 50], &[])
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(curves.len(), 2);
+            assert_eq!(curves[0].log_s.len(), 3);
+            if temp_head != TempHead::Mlp {
+                assert!(curves[0].dh_sol_kj.is_some());
+            }
         }
     }
 }

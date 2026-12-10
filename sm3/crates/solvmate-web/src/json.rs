@@ -47,6 +47,14 @@ pub(crate) fn push_opt_f32(out: &mut String, v: Option<f32>) {
     }
 }
 
+/// Writes an `Option<f64>` as a JSON number or `null`.
+pub(crate) fn push_opt_f64(out: &mut String, v: Option<f64>) {
+    match v {
+        Some(x) => push_f64(out, x),
+        None => out.push_str("null"),
+    }
+}
+
 /// Writes an `Option<&str>` as a JSON string or `null`.
 pub(crate) fn push_opt_str(out: &mut String, v: Option<&str>) {
     match v {

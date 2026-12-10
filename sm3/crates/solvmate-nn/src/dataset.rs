@@ -9,7 +9,9 @@ use std::path::Path;
 use solvmate_chem::{MolGraph, featurize_molecule, parse_smiles, to_canonical_smiles};
 
 use crate::gnn::BatchedGraph;
-use crate::model::{SolvmateModel, TrainingBatch, encode_temp_features};
+use crate::model::{
+    SolvmateModel, TrainingBatch, VAN_T_HOFF_KJ_PER_B, encode_temp_features, encode_thermo_basis,
+};
 use crate::rank::{AnchorObs, PairwiseObs, solve_least_squares};
 use crate::rng::Rng;
 use crate::autograd::Tape;
@@ -75,6 +77,17 @@ pub struct EvalMetrics {
     pub abs_mae: f64,
     pub abs_rmse: f64,
     pub abs_r2: f64,
+    // --- Temperature-dependence accuracy (within same solute & solvent) ---
+    /// Number of unseen solute-solvent curves (`>= 4` pts, `dT >= 20 K`) evaluated for `dH_sol`.
+    pub num_temp_curves: usize,
+    /// MAE of predicted vs. experimental within-solvent `log10 S(T2) - log10 S(T1)` (`|dT| >= 10 K`).
+    pub temp_delta_mae: f64,
+    /// MAE (kJ/mol) of predicted vs. experimental apparent `dH_sol` across unseen T-curves.
+    pub dh_sol_mae_kj: f64,
+    /// Pearson `r` between predicted and experimental apparent `dH_sol` across unseen T-curves.
+    pub dh_sol_pearson_r: f64,
+    /// Mean per-solute Spearman `rho` ranking distinct solvents by their `dH_sol` slope.
+    pub within_solute_dh_spearman: f64,
 }
 
 impl SolubilityDataset {
@@ -281,6 +294,7 @@ impl SolubilityDataset {
 
         let mut obs_solute_idx = Vec::new();
         let mut obs_solvent_idx = Vec::new();
+        let mut obs_temp_k = Vec::new();
         let mut obs_temp_feats = Vec::new();
         let mut obs_log_s = Vec::new();
         let mut pairs = Vec::new();
@@ -312,6 +326,7 @@ impl SolubilityDataset {
                 };
                 obs_solute_idx.push(local_solu_idx);
                 obs_solvent_idx.push(local_solv);
+                obs_temp_k.push(obs.temp_k);
                 obs_temp_feats.extend_from_slice(&encode_temp_features(obs.temp_k));
                 obs_log_s.push(obs.log_s);
             }
@@ -341,6 +356,7 @@ impl SolubilityDataset {
             solvents: BatchedGraph::from_graphs(&solv_refs),
             obs_solute_idx,
             obs_solvent_idx,
+            obs_temp_k,
             obs_temp_feats,
             obs_log_s,
             pairs,
@@ -396,6 +412,10 @@ pub fn evaluate_model(
 
     let mut all_y_true: Vec<f64> = Vec::new();
     let mut all_y_pred: Vec<f64> = Vec::new();
+    let mut temp_delta_errs: Vec<f64> = Vec::new();
+    let mut dh_true_all: Vec<f64> = Vec::new();
+    let mut dh_pred_all: Vec<f64> = Vec::new();
+    let mut within_solute_dh_rhos: Vec<f64> = Vec::new();
 
     for (local_s, &sid) in solute_ids.iter().enumerate() {
         let obs_list = &dataset.by_solute[sid];
@@ -405,30 +425,72 @@ pub fn evaluate_model(
         let z_solu = &z_solu_all[local_s * d..(local_s + 1) * d];
         let n = obs_list.len();
 
-        // Absolute head predictions for all conditions of this solute
+        // Absolute / thermodynamic head predictions for all conditions of this solute
         tape.clear();
-        let mut abs_in = Vec::with_capacity(n * (2 * d + 2));
-        let mut t_feats = Vec::with_capacity(n * 2);
+        let mut z_conds = Vec::with_capacity(n * d);
+        let mut temps_k = Vec::with_capacity(n);
         for obs in obs_list {
-            let tf = encode_temp_features(obs.temp_k);
-            t_feats.extend_from_slice(&tf);
-            abs_in.extend_from_slice(z_solu);
-            abs_in.extend_from_slice(&z_solv_all[obs.solvent_id * d..(obs.solvent_id + 1) * d]);
-            abs_in.extend_from_slice(&tf);
+            z_conds.extend_from_slice(&z_solv_all[obs.solvent_id * d..(obs.solvent_id + 1) * d]);
+            temps_k.push(obs.temp_k);
         }
-        let abs_v = tape.input(n, 2 * d + 2, abs_in);
-        let h1 = model.abs_fc1.forward(&mut tape, abs_v, &mut unused);
-        let a1 = tape.silu(h1);
-        let out = model.abs_fc2.forward(&mut tape, a1, &mut unused);
-        let abs_preds: Vec<f64> = tape
-            .data(out)
-            .iter()
-            .map(|&v| f64::from(v * model.y_std + model.y_mean))
-            .collect();
+        let (abs_preds, t_shifts_norm, _) =
+            model.eval_abs_head_batch(&mut tape, z_solu, &z_conds, &temps_k);
 
         let y_true: Vec<f64> = obs_list.iter().map(|o| f64::from(o.log_s)).collect();
         all_y_true.extend_from_slice(&y_true);
         all_y_pred.extend_from_slice(&abs_preds);
+
+        // 0) Within-solvent temperature-dependence & apparent dH_sol evaluation
+        let mut by_solvent: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (idx, obs) in obs_list.iter().enumerate() {
+            by_solvent.entry(obs.solvent_id).or_default().push(idx);
+        }
+        let mut solute_dh_true = Vec::new();
+        let mut solute_dh_pred = Vec::new();
+        for idxs in by_solvent.values() {
+            if idxs.len() < 2 {
+                continue;
+            }
+            for a_pos in 0..idxs.len() {
+                let ia = idxs[a_pos];
+                for &ib in &idxs[a_pos + 1..] {
+                    if (obs_list[ib].temp_k - obs_list[ia].temp_k).abs() >= 10.0 {
+                        let d_true = y_true[ib] - y_true[ia];
+                        let d_pred = abs_preds[ib] - abs_preds[ia];
+                        temp_delta_errs.push((d_pred - d_true).abs());
+                    }
+                }
+            }
+            if idxs.len() >= 4 {
+                let mut t_min = f32::INFINITY;
+                let mut t_max = f32::NEG_INFINITY;
+                for &idx in idxs {
+                    t_min = t_min.min(obs_list[idx].temp_k);
+                    t_max = t_max.max(obs_list[idx].temp_k);
+                }
+                if t_max - t_min >= 20.0 {
+                    let phis: Vec<f64> = idxs
+                        .iter()
+                        .map(|&idx| f64::from(encode_thermo_basis(obs_list[idx].temp_k)[0]))
+                        .collect();
+                    let yt: Vec<f64> = idxs.iter().map(|&idx| y_true[idx]).collect();
+                    let yp: Vec<f64> = idxs.iter().map(|&idx| abs_preds[idx]).collect();
+                    if let (Some(bt), Some(bp)) = (ols_slope(&phis, &yt), ols_slope(&phis, &yp)) {
+                        let dht = bt * VAN_T_HOFF_KJ_PER_B;
+                        let dhp = bp * VAN_T_HOFF_KJ_PER_B;
+                        dh_true_all.push(dht);
+                        dh_pred_all.push(dhp);
+                        solute_dh_true.push(dht);
+                        solute_dh_pred.push(dhp);
+                    }
+                }
+            }
+        }
+        if solute_dh_true.len() >= 3
+            && let Some(rho_dh) = spearman_rho(&solute_dh_true, &solute_dh_pred)
+        {
+            within_solute_dh_rhos.push(rho_dh);
+        }
 
         // 1) Overall ranking (all solvents + temperatures, subsampled to <= 48 points)
         if n >= 3 {
@@ -439,9 +501,9 @@ pub fn evaluate_model(
                     model,
                     &mut tape,
                     z_solu,
-                    &z_solv_all,
-                    obs_list,
-                    &t_feats,
+                    &z_conds,
+                    &temps_k,
+                    &t_shifts_norm,
                     &abs_preds,
                     &y_true,
                     &sub_idx,
@@ -485,9 +547,9 @@ pub fn evaluate_model(
                 model,
                 &mut tape,
                 z_solu,
-                &z_solv_all,
-                obs_list,
-                &t_feats,
+                &z_conds,
+                &temps_k,
+                &t_shifts_norm,
                 &abs_preds,
                 &y_true,
                 &cs_idx,
@@ -528,6 +590,11 @@ pub fn evaluate_model(
     let abs_only_cross_solvent_spearman = mean_slice(&cs_abs_spears);
     let abs_only_cross_solvent_kendall = mean_slice(&cs_abs_kendalls);
 
+    let temp_delta_mae = mean_slice(&temp_delta_errs);
+    let (dh_sol_mae_kj, _, _) = regression_metrics(&dh_true_all, &dh_pred_all);
+    let dh_sol_pearson_r = pearson_r(&dh_true_all, &dh_pred_all).unwrap_or(0.0);
+    let within_solute_dh_spearman = mean_slice(&within_solute_dh_rhos);
+
     EvalMetrics {
         num_solutes: solute_ids.len(),
         num_ranked_solutes: spears.len(),
@@ -548,6 +615,11 @@ pub fn evaluate_model(
         abs_mae,
         abs_rmse,
         abs_r2,
+        num_temp_curves: dh_true_all.len(),
+        temp_delta_mae,
+        dh_sol_mae_kj,
+        dh_sol_pearson_r,
+        within_solute_dh_spearman,
     }
 }
 
@@ -556,77 +628,43 @@ fn score_subset(
     model: &SolvmateModel,
     tape: &mut Tape,
     z_solu: &[f32],
-    z_solv_all: &[f32],
-    obs_list: &[Observation],
-    t_feats: &[f32],
+    z_conds: &[f32],
+    temps_k: &[f32],
+    t_shifts_norm: &[f64],
     abs_preds: &[f64],
     y_true: &[f64],
     sub_idx: &[usize],
 ) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
-    let d = model.config.hidden_dim;
     let m = sub_idx.len();
     let num_pairs = m * (m - 1) / 2;
-    let row_dim = 3 * d + 4;
-    let mut ab_data = Vec::with_capacity(num_pairs * row_dim);
-    let mut ba_data = Vec::with_capacity(num_pairs * row_dim);
-    let mut pair_ij = Vec::with_capacity(num_pairs);
-
+    let mut pair_orig = Vec::with_capacity(num_pairs);
+    let mut pair_local = Vec::with_capacity(num_pairs);
     for i in 0..m {
-        let oi = obs_list[sub_idx[i]];
-        let ti = &t_feats[sub_idx[i] * 2..(sub_idx[i] + 1) * 2];
-        let zi = &z_solv_all[oi.solvent_id * d..(oi.solvent_id + 1) * d];
         for j in (i + 1)..m {
-            let oj = obs_list[sub_idx[j]];
-            let tj = &t_feats[sub_idx[j] * 2..(sub_idx[j] + 1) * 2];
-            let zj = &z_solv_all[oj.solvent_id * d..(oj.solvent_id + 1) * d];
-            pair_ij.push((i, j));
-
-            ab_data.extend_from_slice(z_solu);
-            ab_data.extend_from_slice(zi);
-            ab_data.extend_from_slice(zj);
-            ab_data.extend_from_slice(ti);
-            ab_data.extend_from_slice(tj);
-
-            ba_data.extend_from_slice(z_solu);
-            ba_data.extend_from_slice(zj);
-            ba_data.extend_from_slice(zi);
-            ba_data.extend_from_slice(tj);
-            ba_data.extend_from_slice(ti);
+            pair_orig.push((sub_idx[i], sub_idx[j]));
+            pair_local.push((i, j));
         }
     }
 
     tape.clear();
-    let w1 = tape.param(&model.pair_fc1.weight);
-    let b1 = tape.param(&model.pair_fc1.bias);
-    let w2 = tape.param(&model.pair_fc2.weight);
-    let b2 = tape.param(&model.pair_fc2.bias);
-    let ab_v = tape.input(num_pairs, row_dim, ab_data);
-    let ba_v = tape.input(num_pairs, row_dim, ba_data);
-
-    let mm_ab1 = tape.matmul(ab_v, w1);
-    let h_ab1 = tape.add(mm_ab1, b1);
-    let act_ab = tape.silu(h_ab1);
-    let mm_ab2 = tape.matmul(act_ab, w2);
-    let phi_ab = tape.add(mm_ab2, b2);
-
-    let mm_ba1 = tape.matmul(ba_v, w1);
-    let h_ba1 = tape.add(mm_ba1, b1);
-    let act_ba = tape.silu(h_ba1);
-    let mm_ba2 = tape.matmul(act_ba, w2);
-    let phi_ba = tape.add(mm_ba2, b2);
-
-    let ab_vals = tape.data(phi_ab);
-    let ba_vals = tape.data(phi_ba);
-    let mut p_obs = Vec::with_capacity(num_pairs);
-    for (p_idx, &(i, j)) in pair_ij.iter().enumerate() {
-        let delta = 0.5 * f64::from(ab_vals[p_idx] - ba_vals[p_idx]) * f64::from(model.y_std);
-        p_obs.push(PairwiseObs {
+    let deltas = model.eval_pair_deltas_batch(
+        tape,
+        z_solu,
+        z_conds,
+        temps_k,
+        t_shifts_norm,
+        &pair_orig,
+    );
+    let p_obs: Vec<PairwiseObs> = pair_local
+        .into_iter()
+        .zip(deltas)
+        .map(|((i, j), delta)| PairwiseObs {
             idx_a: i,
             idx_b: j,
             delta_log_s: delta,
             weight: 1.0,
-        });
-    }
+        })
+        .collect();
 
     let sub_abs: Vec<f64> = sub_idx.iter().map(|&idx| abs_preds[idx]).collect();
     let sub_true: Vec<f64> = sub_idx.iter().map(|&idx| y_true[idx]).collect();
@@ -643,6 +681,26 @@ fn score_subset(
         solve_least_squares(m, &p_obs, &anchors).unwrap_or_else(|| sub_abs.clone());
     let pair_ranked = solve_least_squares(m, &p_obs, &[]).unwrap_or_else(|| vec![0.0; m]);
     (joint_ranked, pair_ranked, sub_abs, sub_true)
+}
+
+fn ols_slope(xs: &[f64], ys: &[f64]) -> Option<f64> {
+    if xs.len() < 2 || xs.len() != ys.len() {
+        return None;
+    }
+    let mx = mean_slice(xs);
+    let my = mean_slice(ys);
+    let mut num = 0.0_f64;
+    let mut den = 0.0_f64;
+    for (&x, &y) in xs.iter().zip(ys) {
+        let dx = x - mx;
+        num += dx * (y - my);
+        den += dx * dx;
+    }
+    if den < 1e-12 {
+        None
+    } else {
+        Some(num / den)
+    }
 }
 
 fn mean_slice(xs: &[f64]) -> f64 {
