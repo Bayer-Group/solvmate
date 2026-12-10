@@ -20,6 +20,7 @@ repository = "https://github.com/Bayer-Group/solvmate"
 [workspace.dependencies]
 solvmate-chem = { path = "crates/solvmate-chem" }
 solvmate-nn = { path = "crates/solvmate-nn" }
+solvmate-sketcher = { path = "crates/solvmate-sketcher" }
 
 [workspace.lints.rust]
 # Deny unsafe globally; individual pure-safe crates tighten this to `forbid`,

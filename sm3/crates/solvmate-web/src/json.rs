@@ -1,0 +1,56 @@
+//! Minimal zero-dependency JSON string writer for the WASM boundary.
+
+use std::fmt::Write as _;
+
+/// Writes a properly escaped JSON string literal (including surrounding quotes) into `out`.
+pub(crate) fn push_str(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Writes an `f64` as a JSON number, or `null` if non-finite.
+pub(crate) fn push_f64(out: &mut String, v: f64) {
+    if v.is_finite() {
+        // Trim noisy trailing precision while preserving exact rendering/scientific values.
+        let _ = write!(out, "{v:.6}");
+        if out.contains('.') {
+            while out.ends_with('0') {
+                out.pop();
+            }
+            if out.ends_with('.') {
+                out.pop();
+            }
+        }
+    } else {
+        out.push_str("null");
+    }
+}
+
+/// Writes an `Option<f32>` as a JSON number or `null`.
+pub(crate) fn push_opt_f32(out: &mut String, v: Option<f32>) {
+    match v {
+        Some(x) => push_f64(out, f64::from(x)),
+        None => out.push_str("null"),
+    }
+}
+
+/// Writes an `Option<&str>` as a JSON string or `null`.
+pub(crate) fn push_opt_str(out: &mut String, v: Option<&str>) {
+    match v {
+        Some(s) => push_str(out, s),
+        None => out.push_str("null"),
+    }
+}

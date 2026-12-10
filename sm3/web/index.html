@@ -3,33 +3,257 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Solvmate 3.0 (Zero-Dependency WASM Prototype)</title>
-  <style>
-    body {
-      font-family: system-ui, -apple-system, sans-serif;
-      max-width: 720px;
-      margin: 2rem auto;
-      padding: 0 1rem;
-      line-height: 1.5;
-      color: #1f2933;
-    }
-    code {
-      background: #f1f5f9;
-      padding: 0.15rem 0.35rem;
-      border-radius: 4px;
-    }
-    #status {
-      padding: 0.75rem 1rem;
-      border-radius: 6px;
-      background: #f8fafc;
-      border: 1px solid #cbd5e1;
-    }
-  </style>
+  <title>Solvmate 3.0 — Solvent Recommender</title>
+  <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
-  <h1>Solvmate 3.0</h1>
-  <p>Serverless, zero-dependency Rust &rarr; WebAssembly static shell.</p>
-  <div id="status">Loading <code>solvmate_web.wasm</code>...</div>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">SM3</div>
+      <div>
+        <h1>Solvmate 3.0</h1>
+        <div class="brand-sub">Solvent Recommendation &amp; Solubility Prediction</div>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <label class="btn-file sm" title="Load a custom .sm3 checkpoint file">
+        Load .sm3
+        <input id="model-file-input" type="file" accept=".sm3" />
+      </label>
+      <div id="status-pill" class="pill warn"><span class="dot"></span><span>Loading…</span></div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- LEFT COLUMN: 2D Molecule Sketcher -->
+    <section class="col">
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">Molecule Sketcher</h2>
+          <div class="btn-group">
+            <button id="btn-undo" class="sm" title="Undo (Ctrl/Cmd+Z)" disabled>Undo</button>
+            <button id="btn-redo" class="sm" title="Redo (Ctrl/Cmd+Y)" disabled>Redo</button>
+            <button id="btn-fit" class="sm" title="Center and fit molecule in viewport">Fit</button>
+            <button id="btn-clear" class="sm" title="Clear canvas">Clear</button>
+            <button id="btn-molfile" class="sm" title="Import or export MDL V2000 Molfile">Molfile V2000</button>
+          </div>
+        </div>
+
+        <div class="sketcher-stage">
+          <aside class="tool-rail" aria-label="Drawing tools">
+            <button class="tool-btn" data-tool="0:0" title="Select / Box-Select / Move">
+              <svg viewBox="0 0 24 24"><path d="M5 3l6 17 2.5-6.5L20 11z"/></svg>
+            </button>
+            <div class="tool-sep"></div>
+            <button class="tool-btn active" data-tool="1:1" title="Single Bond (click bond to cycle order)">
+              <svg viewBox="0 0 24 24"><line x1="5" y1="18" x2="19" y2="6"/></svg>
+            </button>
+            <button class="tool-btn" data-tool="1:2" title="Double Bond">
+              <svg viewBox="0 0 24 24"><line x1="4" y1="16" x2="17" y2="5"/><line x1="7" y1="19" x2="20" y2="8"/></svg>
+            </button>
+            <button class="tool-btn" data-tool="1:3" title="Triple Bond">
+              <svg viewBox="0 0 24 24"><line x1="3" y1="15" x2="15" y2="4"/><line x1="6" y1="18" x2="18" y2="7"/><line x1="9" y1="21" x2="21" y2="10"/></svg>
+            </button>
+            <button class="tool-btn" data-tool="2:1" title="Solid Wedge Bond (Up)">
+              <svg viewBox="0 0 24 24"><polygon points="5,18 19,5 21,9" fill="currentColor" stroke="none"/></svg>
+            </button>
+            <button class="tool-btn" data-tool="2:2" title="Hashed Wedge Bond (Down)">
+              <svg viewBox="0 0 24 24">
+                <line x1="6" y1="17" x2="7" y2="18"/>
+                <line x1="9" y1="13.5" x2="11" y2="15.5"/>
+                <line x1="12.5" y1="10" x2="15.5" y2="13"/>
+                <line x1="16" y1="6.5" x2="20" y2="10.5"/>
+              </svg>
+            </button>
+            <div class="tool-sep"></div>
+            <button class="tool-btn" data-tool="5:0" title="Increment Formal Charge (+)">+</button>
+            <button class="tool-btn" data-tool="6:0" title="Decrement Formal Charge (−)">−</button>
+            <button class="tool-btn" data-tool="7:0" title="Erase Atom or Bond">
+              <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>
+            </button>
+          </aside>
+
+          <div class="canvas-wrap">
+            <canvas id="sketcher-canvas" tabindex="0" aria-label="2D chemical structure canvas"></canvas>
+            <div class="canvas-hint">
+              <span>Hover atom + press <b>c n o f p s b i l(Cl) r(Br) + −</b> · <b>Del</b> erase · <b>Wheel</b> zoom · <b>Alt+Drag</b> pan</span>
+              <span id="zoom-indicator">100%</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="sketcher-bottom-bar">
+          <div class="strip-row">
+            <span class="strip-label">Rings</span>
+            <button class="sm" data-tool="3:60" title="Benzene ring (click atom to spiro, click bond to fuse)">Benzene</button>
+            <button class="sm" data-tool="3:6" title="Cyclohexane">C6</button>
+            <button class="sm" data-tool="3:5" title="Cyclopentane">C5</button>
+            <button class="sm" data-tool="3:3" title="Cyclopropane">C3</button>
+            <button class="sm" data-tool="3:4" title="Cyclobutane">C4</button>
+            <button class="sm" data-tool="3:7" title="Cycloheptane">C7</button>
+            <button class="sm" data-tool="3:8" title="Cyclooctane">C8</button>
+          </div>
+          <div class="strip-row">
+            <span class="strip-label">Elements</span>
+            <button class="sm" data-tool="4:6">C</button>
+            <button class="sm" data-tool="4:7">N</button>
+            <button class="sm" data-tool="4:8">O</button>
+            <button class="sm" data-tool="4:9">F</button>
+            <button class="sm" data-tool="4:15">P</button>
+            <button class="sm" data-tool="4:16">S</button>
+            <button class="sm" data-tool="4:17">Cl</button>
+            <button class="sm" data-tool="4:35">Br</button>
+            <button class="sm" data-tool="4:53">I</button>
+            <button class="sm" data-tool="4:5">B</button>
+            <button class="sm" data-tool="4:14">Si</button>
+          </div>
+        </div>
+
+        <div class="smiles-bar">
+          <label for="smiles-input" class="strip-label">SMILES</label>
+          <input id="smiles-input" type="text" placeholder="Draw above or paste SMILES and press Enter…" spellcheck="false" />
+          <button id="btn-load-smiles" class="sm">Load</button>
+          <button id="btn-copy-smiles" class="sm">Copy</button>
+        </div>
+
+        <div class="prop-strip" id="mol-props">
+          <span class="prop-item">Formula: <strong id="prop-formula">—</strong></span>
+          <span class="prop-item">MW: <strong id="prop-mw">—</strong></span>
+          <span class="prop-item">Heavy atoms: <strong id="prop-atoms">0</strong></span>
+          <span class="prop-item">HBD / HBA: <strong id="prop-hb">0 / 0</strong></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT COLUMN: Solvents & Predictions -->
+    <section class="col">
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">Candidate Solvents &amp; Mixtures</h2>
+          <div class="btn-group">
+            <button class="sm" data-preset="ESS" title="15 essential organic lab solvents">ESS (15)</button>
+            <button class="sm" data-preset="ALL" title="35 common solvents & binary mixtures">ALL (35)</button>
+            <button class="sm" data-slot="1" title="Load custom slot 1">Slot 1</button>
+            <button class="sm" data-slot="2" title="Load custom slot 2">Slot 2</button>
+            <button class="sm" data-slot="3" title="Load custom slot 3">Slot 3</button>
+            <button id="btn-save-slot" class="sm secondary" title="Save current solvent list to the active custom slot">Save Slot</button>
+          </div>
+        </div>
+
+        <div class="card-body">
+          <textarea id="solvents-input" rows="6" spellcheck="false" placeholder="One solvent per line: names, German names, mixtures (EtOH / Wasser 1:1), temperatures (Ethanol 50C), or SMILES…"></textarea>
+          <div id="solvent-badges" class="badges-wrap" aria-live="polite"></div>
+
+          <details class="anchors-box">
+            <summary>Experimental Anchors (Optional Calibration)</summary>
+            <p class="anchors-help">
+              Anchor the Siamese pairwise ranker to known lab measurements (one per line):
+              <code>Ethanol = 15 mg/mL</code>, <code>Water = -2.4</code> (log S), or <code>DMSO = 0.5 mol/L</code>.
+            </p>
+            <textarea id="anchors-input" rows="2" spellcheck="false" placeholder="e.g. Ethanol = 18 mg/mL"></textarea>
+          </details>
+
+          <div class="action-bar">
+            <div class="btn-group">
+              <button id="btn-rank" class="primary" disabled>Predict Ranking</button>
+              <button id="btn-tcurve" class="secondary" disabled>Temperature Curve</button>
+            </div>
+            <div class="tcurve-controls" title="Temperature sweep settings for Temperature Curve">
+              <span>T (°C):</span>
+              <input id="tc-start" type="number" value="-10" step="5" aria-label="Start temperature C" />
+              <span>to</span>
+              <input id="tc-end" type="number" value="70" step="5" aria-label="End temperature C" />
+              <span>step</span>
+              <input id="tc-step" type="number" value="10" min="1" max="50" aria-label="Step temperature C" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="tabs" role="tablist">
+            <button id="tab-ranking" class="tab-btn active" role="tab" aria-selected="true">Ranking</button>
+            <button id="tab-tcurve" class="tab-btn" role="tab" aria-selected="false">Temperature Curve</button>
+          </div>
+          <div class="btn-group">
+            <span class="brand-sub">Units:</span>
+            <button class="sm active" data-unit="logs">log S</button>
+            <button class="sm" data-unit="mgml">mg/mL</button>
+            <button class="sm" data-unit="gl">g/L</button>
+            <button id="btn-export-csv" class="sm" disabled>CSV</button>
+            <button id="btn-export-svg" class="sm" disabled>SVG</button>
+          </div>
+        </div>
+
+        <div class="card-body">
+          <div id="results-error" class="error-banner" style="display:none"></div>
+          <div id="results-meta" class="results-meta" style="display:none"></div>
+
+          <div id="panel-ranking">
+            <div id="ranking-empty" class="empty-state">
+              Draw a molecule or paste a SMILES string and click <strong>Predict Ranking</strong>.
+            </div>
+            <div id="ranking-chart-wrap" class="chart-box" style="display:none">
+              <div id="ranking-svg-host"></div>
+              <div id="ranking-tooltip" class="chart-tooltip"></div>
+            </div>
+            <div id="ranking-table-wrap" class="table-wrap" style="display:none">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Solvent</th>
+                    <th class="num">T (°C)</th>
+                    <th class="num">log S</th>
+                    <th class="num">mg/mL</th>
+                    <th class="num">Raw Abs</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="ranking-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="panel-tcurve" style="display:none">
+            <div id="tcurve-empty" class="empty-state">
+              Click <strong>Temperature Curve</strong> to sweep predicted solubility across your selected temperature range.
+            </div>
+            <div id="tcurve-chart-wrap" class="chart-box" style="display:none">
+              <div id="tcurve-svg-host"></div>
+              <div id="tcurve-tooltip" class="chart-tooltip"></div>
+              <div id="tcurve-legend" class="legend-row"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- V2000 Molfile Modal -->
+  <div id="molfile-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="molfile-modal-title">
+    <div class="modal">
+      <div class="card-head">
+        <h2 id="molfile-modal-title" class="card-title">MDL Molfile V2000 Import / Export</h2>
+        <button id="btn-modal-close" class="sm">Close</button>
+      </div>
+      <div class="modal-body">
+        <textarea id="molfile-text" rows="14" spellcheck="false" placeholder="Paste an MDL V2000 Molfile here or copy the exported one…"></textarea>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-molfile-copy">Copy V2000</button>
+        <button id="btn-molfile-load" class="primary">Load into Sketcher</button>
+      </div>
+    </div>
+  </div>
+
+  <footer class="footer-note">
+    <span>Trained on public <strong>BigSolDB v2.2</strong> (Zenodo 22648301, CC-BY-4.0)</span>
+    <span id="footer-model-info">Model: loading…</span>
+  </footer>
+
   <script type="module" src="./app.js"></script>
 </body>
 </html>

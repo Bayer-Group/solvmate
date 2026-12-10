@@ -12,6 +12,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 solvmate-chem.workspace = true
+solvmate-nn.workspace = true
+solvmate-sketcher.workspace = true
 
 [lints]
 workspace = true

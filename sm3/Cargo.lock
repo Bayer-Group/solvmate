@@ -33,4 +33,6 @@ name = "solvmate-web"
 version = "3.0.0-alpha.0"
 dependencies = [
  "solvmate-chem",
+ "solvmate-nn",
+ "solvmate-sketcher",
 ]
