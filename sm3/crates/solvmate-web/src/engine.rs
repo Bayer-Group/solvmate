@@ -890,10 +890,7 @@ fn parse_anchor_lines(
     for (target_spec, log_s) in parsed {
         let target_idx = specs
             .iter()
-            .position(|s| {
-                s.components == target_spec.components
-                    && (s.temp_k - target_spec.temp_k).abs() < 0.5
-            })
+            .position(|s| s.same_condition(&target_spec))
             .unwrap_or_else(|| {
                 let next = specs.len();
                 specs.push(target_spec);

@@ -805,7 +805,18 @@ impl SolvmateModel {
             }
         }
 
-        let anchors: Vec<AnchorObs> = if experimental_anchors.is_empty() {
+        let has_valid_exp_anchor = experimental_anchors.iter().any(|a| {
+            a.idx < n && a.weight.is_finite() && a.weight > 0.0 && a.log_s.is_finite()
+        });
+        let anchors: Vec<AnchorObs> = if has_valid_exp_anchor {
+            experimental_anchors
+                .iter()
+                .copied()
+                .filter(|a| {
+                    a.idx < n && a.weight.is_finite() && a.weight > 0.0 && a.log_s.is_finite()
+                })
+                .collect()
+        } else {
             abs_preds
                 .iter()
                 .enumerate()
@@ -815,8 +826,6 @@ impl SolvmateModel {
                     weight: 0.25,
                 })
                 .collect()
-        } else {
-            experimental_anchors.to_vec()
         };
 
         let calibrated = solve_least_squares(n, &pairs_obs, &anchors)
@@ -874,9 +883,7 @@ impl SolvmateModel {
             for (aspec, log_s) in anchor_specs {
                 let idx = expanded
                     .iter()
-                    .position(|s| {
-                        s.components == aspec.components && (s.temp_k - aspec.temp_k).abs() < 0.5
-                    })
+                    .position(|s| s.same_condition(aspec))
                     .unwrap_or_else(|| {
                         let next = expanded.len();
                         expanded.push(aspec.clone());
@@ -905,13 +912,18 @@ impl SolvmateModel {
         }
 
         // Fast analytical path for VantHoff / Apelblat!
+        // Solves the exact N x N reference system at T0 (maintaining a step-size-invariant
+        // 4:1 pair-to-anchor weighting identical to single-temperature `rank_solvents`).
         // Include any anchor solvents not already in `base_solvents` so calibration works seamlessly.
         let mut all_solvents = base_solvents.to_vec();
         let mut anchor_refs: Vec<(usize, f32, f64)> = Vec::with_capacity(anchor_specs.len());
         for (aspec, log_s) in anchor_specs {
+            if !log_s.is_finite() {
+                continue;
+            }
             let idx = all_solvents
                 .iter()
-                .position(|s| s.components == aspec.components)
+                .position(|s| s.same_mixture(aspec))
                 .unwrap_or_else(|| {
                     let next = all_solvents.len();
                     all_solvents.push(aspec.clone());
@@ -979,6 +991,49 @@ impl SolvmateModel {
                     weight: 1.0,
                 });
             }
+        }
+
+        // 2b. If a solvent has >= 2 experimental anchors spanning >= 5 K, calibrate its
+        //     van 't Hoff slope `b_phys[idx]` via ridge shrinkage toward the GNN prior `b_prior`.
+        let mut anchors_by_solv: Vec<Vec<(f32, f64)>> = vec![Vec::new(); n];
+        for &(idx, tk, y_meas) in &anchor_refs {
+            anchors_by_solv[idx].push((tk, y_meas));
+        }
+        for (idx, pts) in anchors_by_solv.iter().enumerate() {
+            if pts.len() < 2 {
+                continue;
+            }
+            let mut t_min = f32::INFINITY;
+            let mut t_max = f32::NEG_INFINITY;
+            for &(tk, _) in pts {
+                t_min = t_min.min(tk);
+                t_max = t_max.max(tk);
+            }
+            if t_max - t_min < 5.0 {
+                continue;
+            }
+            let mut xs = Vec::with_capacity(pts.len());
+            let mut rs = Vec::with_capacity(pts.len());
+            for &(tk, y_meas) in pts {
+                let [phi1, phi2] = encode_thermo_basis(tk);
+                xs.push(f64::from(phi1));
+                rs.push(y_meas - c_phys[idx] * f64::from(phi2));
+            }
+            #[allow(clippy::cast_precision_loss)]
+            let count = xs.len() as f64;
+            let x_bar = xs.iter().sum::<f64>() / count;
+            let r_bar = rs.iter().sum::<f64>() / count;
+            let mut sxx = 0.0_f64;
+            let mut sxr = 0.0_f64;
+            for (&x, &r) in xs.iter().zip(&rs) {
+                let dx = x - x_bar;
+                sxx += dx * dx;
+                sxr += dx * (r - r_bar);
+            }
+            let w_anc = 100.0_f64;
+            let w_prior = 0.25_f64;
+            let b_prior = b_phys[idx];
+            b_phys[idx] = (w_anc * sxr + w_prior * b_prior) / (w_anc * sxx + w_prior);
         }
 
         // 3. Shift experimental anchors to reference temperature T0 and solve N x N LS
@@ -1153,5 +1208,104 @@ mod tests {
         model.abs_fc2.bias.data[0] = f32::NAN;
         let nan_bytes = model.to_checkpoint_bytes(WeightDtype::F32);
         assert!(SolvmateModel::from_checkpoint_bytes(&nan_bytes).is_err());
+    }
+
+    #[test]
+    fn predict_t_curves_parity_reversed_mixture_and_multi_t_anchors() {
+        // Aspirin (PubChem CID 2244, BigSolDB v2.2)
+        let aspirin = "CC(=O)Oc1ccccc1C(=O)O";
+        for head in [TempHead::VantHoff, TempHead::Apelblat] {
+            let mut rng = Rng::new(321);
+            let cfg = ModelConfig {
+                hidden_dim: 16,
+                num_layers: 2,
+                temp_head: head,
+                ..ModelConfig::default()
+            };
+            let model = SolvmateModel::new(cfg, -1.0, 1.0, &mut rng);
+
+            // 1. Exact single-temperature parity between `predict_t_curves` and `rank_solvents`
+            let base = [
+                parse_solvent_entry("ethanol").unwrap_or_else(|e| panic!("{e}")),
+                parse_solvent_entry("water").unwrap_or_else(|e| panic!("{e}")),
+                parse_solvent_entry("EtOH / Wasser 1:1").unwrap_or_else(|e| panic!("{e}")),
+            ];
+            let at_50 = [
+                parse_solvent_entry("ethanol 50C").unwrap_or_else(|e| panic!("{e}")),
+                parse_solvent_entry("water 50C").unwrap_or_else(|e| panic!("{e}")),
+                parse_solvent_entry("EtOH / Wasser 1:1 50C").unwrap_or_else(|e| panic!("{e}")),
+            ];
+            let ranked_unanc = model
+                .rank_solvents(aspirin, &at_50, &[])
+                .unwrap_or_else(|e| panic!("{e}"));
+            let curves_unanc = model
+                .predict_t_curves(aspirin, &base, &[50], &[])
+                .unwrap_or_else(|e| panic!("{e}"));
+            for (r, c) in ranked_unanc.iter().zip(&curves_unanc) {
+                assert!(
+                    (r.log_s - c.log_s[0]).abs() < 1e-6,
+                    "unanchored parity mismatch for {head:?}: {} vs {}",
+                    r.log_s,
+                    c.log_s[0]
+                );
+            }
+
+            // 2. Reversed-order mixture anchor ("Wasser / EtOH 1:1 50C") must match "EtOH / Wasser 1:1"
+            let rev_anc = (
+                parse_solvent_entry("Wasser / EtOH 1:1 50C").unwrap_or_else(|e| panic!("{e}")),
+                -0.75_f64,
+            );
+            let curves_rev = model
+                .predict_t_curves(aspirin, &base, &[50], &[rev_anc])
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert!(
+                (curves_rev[2].log_s[0] - (-0.75)).abs() < 1e-2,
+                "reversed mixture anchor did not calibrate index 2: got {}",
+                curves_rev[2].log_s[0]
+            );
+
+            // 3. Multi-temperature anchors on ethanol calibrate both intercept and dH_sol slope
+            let multi_ancs = [
+                (
+                    parse_solvent_entry("ethanol 10C").unwrap_or_else(|e| panic!("{e}")),
+                    -2.0_f64,
+                ),
+                (
+                    parse_solvent_entry("ethanol 60C").unwrap_or_else(|e| panic!("{e}")),
+                    0.0_f64,
+                ),
+            ];
+            let curves_multi = model
+                .predict_t_curves(aspirin, &base, &[10, 60], &multi_ancs)
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert!(
+                (curves_multi[0].log_s[0] - (-2.0)).abs() < 0.08,
+                "10C multi-T anchor miss: {}",
+                curves_multi[0].log_s[0]
+            );
+            assert!(
+                (curves_multi[0].log_s[1] - 0.0).abs() < 0.08,
+                "60C multi-T anchor miss: {}",
+                curves_multi[0].log_s[1]
+            );
+            let cal_dh = curves_multi[0].dh_sol_kj.unwrap_or(0.0);
+            assert!(
+                cal_dh > 50.0,
+                "expected multi-T anchors to calibrate dH_sol upward toward ~72 kJ/mol, got {cal_dh}"
+            );
+
+            // 4. Out-of-bounds / invalid anchor in `rank_solvents` falls back cleanly to weak abs anchors
+            let bad_ancs = [AnchorObs {
+                idx: 99,
+                log_s: -1.0,
+                weight: 100.0,
+            }];
+            let ranked_fallback = model
+                .rank_solvents(aspirin, &at_50, &bad_ancs)
+                .unwrap_or_else(|e| panic!("{e}"));
+            for (r1, r2) in ranked_unanc.iter().zip(&ranked_fallback) {
+                assert!((r1.log_s - r2.log_s).abs() < 1e-12);
+            }
+        }
     }
 }

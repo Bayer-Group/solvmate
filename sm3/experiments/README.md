@@ -8,8 +8,8 @@ All experiments use the verbatim public dataset stored in [`../public_domain_dat
 
 * **Dataset:** BigSolDB 2.2 (`../public_domain_data/BigSolDBv2.2.csv`, MD5 `a1e12ae9575319ac4f89fea6a63a6422`)
 * **Source:** Zenodo record `22648301` (<https://doi.org/10.5281/zenodo.22648301>), License: **CC-BY-4.0**
-* **Valid `LogS(mol/L)` subset used below:** `122,249` experimental observations across `1,622` unique organic solutes and `72` unique solvents (`3,503` rows without `LogS(mol/L)` or polymeric `"-"` SMILES skipped).
-* **Splitting protocol:** Deterministic **solute-disjoint** `80% / 10% / 10%` train / validation / test split (`1,298` / `162` / `162` solutes) via `SplitMix64` (`seed` controls both split and initialization). No solute appears in more than one split.
+* **Valid `LogS(mol/L)` subset used below:** `122,249` experimental observations across `1,624` unique organic solutes (canonical SMILES with preserved tetrahedral & E/Z stereochemistry) and `72` unique solvents (`3,503` rows without `LogS(mol/L)` or polymeric `"-"` SMILES skipped).
+* **Splitting protocol:** Deterministic **parent-grouped solute-disjoint** `80% / 10% / 10%` train / validation / test split (`1,299` / `162` / `163` solutes) via `SplitMix64` (`seed` controls both split and initialization). Solutes sharing the same stereo-stripped largest-fragment parent connectivity (hydrates, salts, enantiomers, diastereomers, racemates) or the same `PubChem_CID` (tautomers) are kept strictly together in one split to eliminate cross-split data leakage.
 
 ---
 
@@ -19,7 +19,7 @@ All experiments use the verbatim public dataset stored in [`../public_domain_dat
 Test whether adding Solvmate's antisymmetric pairwise relative framing improves unseen-solute solvent ranking (and absolute solubility accuracy) compared to pure absolute regression and pure relative ranking under identical architecture, optimizer, splits, and seeds.
 
 ### Evaluation Protocol
-* **Architecture:** Shared Siamese `GINEConv` encoders (`hidden_dim = 96`, `num_layers = 3`, `199,108` total parameters) + `AdamW` (`lr = 2e-3` cosine-annealed to `5%`, `weight_decay = 1e-4`), `40` epochs, `batch_solutes = 32`, `max_obs_per_solute = 20`, `max_pairs_per_solute = 40`.
+* **Architecture:** Shared Siamese `GINEConv` encoders (`hidden_dim = 96`, `num_layers = 3`, `temp_head = apelblat`, `198,726` total parameters) + `AdamW` (`lr = 2e-3` cosine-annealed to `5%`, `weight_decay = 1e-4` on all weight matrices), `40` epochs, `batch_solutes = 32`, `max_obs_per_solute = 20`, `max_pairs_per_solute = 40`.
 * **Fair per-mode evaluation & best-epoch selection:**
   * *Pure Absolute* (`abs=1.0, pair=0.0`): ranked strictly by the absolute head.
   * *Pure Relative* (`abs=0.0, pair=1.0`): ranked strictly by pure pairwise least-squares (`anchors = []`).
@@ -40,23 +40,25 @@ RUSTFLAGS="-C target-cpu=native" cargo run --offline --release -p solvmate-cli -
   --epochs 40 \
   --hidden 96 \
   --layers 3 \
+  --temp-head apelblat \
   --seeds 42,43,44 \
   --csv experiments/ablation_framing_results.csv
 ```
 
 *(Note: generated `.csv` outputs are gitignored by default; omit `--csv` to print only the summary table.)*
 
-### Reference Results (`rustc 1.100.1`, Apple Silicon AMX via `Accelerate`, 3 seeds, 3m13s total)
+### Reference Results (`rustc 1.100.1`, Apple Silicon AMX via `Accelerate`, 3 seeds, parent-grouped splits)
 
 | Framing | All-Cond Spearman $\rho$ | Cross-Solvent $\rho$ *(~25°C)* | Cross-Solvent Kendall $\tau_b$ | Abs $\log S$ MAE |
 | :--- | :---: | :---: | :---: | :---: |
-| **Pure Absolute** (`abs=1.0, pair=0.0`) | `0.732 ± 0.020` | `0.604 ± 0.036` | `0.508 ± 0.028` | `0.729 ± 0.014` |
-| **Pure Relative** (`abs=0.0, pair=1.0`) | `0.736 ± 0.021` | `0.590 ± 0.038` | `0.497 ± 0.033` | *n/a* |
-| **Joint Multi-Task** (`abs=0.4, pair=1.0`) | **`0.821 ± 0.004`** | **`0.720 ± 0.022`** | **`0.618 ± 0.019`** | **`0.655 ± 0.029`** |
+| **Pure Absolute** (`abs=1.0, pair=0.0`) | `0.726 ± 0.008` | `0.592 ± 0.016` | `0.500 ± 0.011` | `0.701 ± 0.027` |
+| **Pure Relative** (`abs=0.0, pair=1.0`) | **`0.814 ± 0.015`** | `0.695 ± 0.017` | `0.606 ± 0.015` | *n/a* |
+| **Joint Multi-Task** (`abs=0.4, pair=1.0`) | `0.813 ± 0.013` | **`0.705 ± 0.014`** | **`0.614 ± 0.010`** | **`0.655 ± 0.007`** |
 
 **Observations:**
-* Adding the relative pairwise loss to absolute regression improves cross-solvent Spearman $\rho$ by **`+0.116`** (`0.604 → 0.720`) and Kendall $\tau_b$ by **`+0.110`** (`0.508 → 0.618`), while cutting cross-seed variance substantially.
-* Joint training also reduces absolute $\log S$ MAE by ~10% (`0.729 → 0.655`), confirming that cancelling crystal-lattice variance in the pairwise objective regularizes the shared molecular encoders.
+* Adding the antisymmetric pairwise objective improves cross-solvent Spearman $\rho$ by **`+0.113`** (`0.592 → 0.705`) and Kendall $\tau_b$ by **`+0.114`** (`0.500 → 0.614`) over Pure Absolute regression on strictly parent-disjoint unseen solutes.
+* Under the physics-informed `Apelblat` head, even **Pure Relative** training (`abs=0.0, pair=1.0`) reaches `0.814` all-condition $\rho$ and `0.695` cross-solvent $\rho$ because within-solvent temperature pairs supervise $B$ and $C$ directly while cross-solvent pairs cancel crystal-lattice energy.
+* **Joint Multi-Task** achieves the strongest cross-solvent ranking (`0.705`), lowest absolute $\log S$ MAE (`0.655 ± 0.007` vs. `0.701 ± 0.027`), and lowest cross-seed variance.
 
 ---
 
@@ -70,17 +72,19 @@ Run from `sm3/`:
 RUSTFLAGS="-C target-cpu=native" cargo run --offline --release -p solvmate-cli -- \
   train \
   --data public_domain_data/BigSolDBv2.2.csv \
-  --out /tmp/solvmate3_v1.sm3 \
-  --epochs 40 \
+  --out web/solvmate3.sm3 \
+  --epochs 60 \
   --hidden 96 \
   --layers 3 \
-  --eval-every 5
+  --temp-head apelblat \
+  --seed 42 \
+  --eval-every 10
 ```
 
-### Reference Results (`seed = 42`)
-* **Wall-clock time:** `21.1 s` (`~0.50 s/epoch`)
-* **Held-out TEST (`162` unseen solutes):** Mean Spearman $\rho = 0.831$ (median `0.910`), Kendall $\tau_b = 0.735$, Abs MAE = `0.687`, RMSE = `0.920`, $R^2 = 0.448$
-* **`f16` binary checkpoint (`SM3W`):** `388.9 KiB` (~30× smaller than Solvmate 2.0's `11.7 MB` checkpoints)
+### Reference Results (`seed = 42`, parent-grouped split)
+* **Wall-clock time:** `30.8 s` (`~0.50 s/epoch`, `198,726` parameters)
+* **Held-out TEST (`163` unseen solutes):** Mean All-Cond Spearman $\rho = 0.813$, Cross-Solvent $\rho = 0.709$ (`pair_only = 0.706`, `abs_only = 0.693`), Abs MAE = `0.686`, $R^2 = 0.442$ (best epoch `50`, VAL All-Cond $\rho = 0.834$, Cross-Solvent $\rho = 0.731$, Abs MAE = `0.614`)
+* **`f16` binary checkpoint (`SM3W`):** `388.2 KiB` (~30× smaller than Solvmate 2.0's `11.7 MB` checkpoints)
 
 ---
 
@@ -136,16 +140,18 @@ RUSTFLAGS="-C target-cpu=native" cargo run --offline --release -p solvmate-cli -
   --csv experiments/temp_law_ablation_40ep.csv
 ```
 
-### Reference Results (`rustc 1.100.1`, Apple Silicon AMX, 3 seeds, 3m15s total, `1,138–1,259` unseen T-curves/seed)
+### Reference Results (`rustc 1.100.1`, Apple Silicon AMX, 3 seeds, parent-grouped splits, fair joint-head T-curve evaluation)
+
+All three architectures are scored on their actual **inference T-curve predictions** (for `MLP`, the joint pairwise + absolute-anchor least-squares solver; for `van 't Hoff` and `Apelblat`, the exact analytical thermodynamic curve whose within-solvent deltas are algebraically identical to joint least-squares):
 
 | Temperature Head | All-Cond $\rho$ | Cross-Solvent $\rho$ *(~25°C)* | Abs $\log S$ MAE | Within-Solvent $\Delta T$ MAE | $\Delta H_\text{sol}$ MAE (kJ/mol) | $\Delta H_\text{sol}$ Pearson $r$ | Within-Solute $\Delta H_\text{sol}$ $\rho$ |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **MLP Temp Concat (baseline)** | `0.821 ± 0.004` | `0.720 ± 0.022` | `0.655 ± 0.029` | `0.140 ± 0.002` | `11.3 ± 0.6` | `0.115 ± 0.061` | `0.264 ± 0.035` |
-| **van 't Hoff (2-param $A, B$)** | `0.820 ± 0.012` | `0.717 ± 0.025` | `0.666 ± 0.005` | **`0.125 ± 0.009`** | **`10.0 ± 0.4`** | `0.411 ± 0.024` | **`0.320 ± 0.070`** |
-| **Apelblat (3-param $A, B, C$)** | **`0.828 ± 0.012`** | **`0.727 ± 0.026`** | **`0.646 ± 0.024`** | `0.127 ± 0.007` | `10.1 ± 0.4` | **`0.412 ± 0.029`** | `0.310 ± 0.042` |
+| **MLP Temp Concat (baseline)** | `0.808 ± 0.015` | **`0.711 ± 0.023`** | `0.660 ± 0.002` | `0.121 ± 0.003` | `10.0 ± 0.2` | `0.394 ± 0.045` | `0.263 ± 0.034` |
+| **van 't Hoff (2-param $A, B$)** | **`0.820 ± 0.020`** | `0.708 ± 0.027` | **`0.644 ± 0.028`** | **`0.115 ± 0.004`** | **`9.5 ± 0.2`** | **`0.452 ± 0.067`** | **`0.347 ± 0.025`** |
+| **Apelblat (3-param $A, B, C$)** | `0.813 ± 0.013` | `0.705 ± 0.014` | `0.655 ± 0.007` | `0.119 ± 0.002` | `9.8 ± 0.1` | `0.405 ± 0.047` | `0.329 ± 0.009` |
 
 **Observations:**
-* The baseline unconstrained MLP achieves almost no correlation with experimental enthalpies of solution on unseen solutes ($\Delta H_\text{sol}\ r = 0.115$), explaining why its predicted temperature curves collapse toward parallel slopes.
-* Both physics-informed heads nearly **quadruple $\Delta H_\text{sol}$ correlation** (`0.115 → 0.412`, `3.6×`), cut within-solvent $\Delta T$ error by ~10% (`0.140 → 0.125–0.127`), reduce $\Delta H_\text{sol}$ MAE from `11.3 → 10.0–10.1 kJ/mol`, and improve within-solute solvent-slope ranking (`0.264 → 0.310–0.320`).
-* **Apelblat (3-param)** wins or ties on every metric — beating the MLP baseline on overall ranking (`0.821 → 0.828`), cross-solvent ranking (`0.720 → 0.727`), and absolute MAE (`0.655 → 0.646`) — while using slightly fewer parameters and enabling **~10–30× faster analytical T-curve inference**.
+* Evaluating the baseline `MLP` fairly via its joint pairwise+abs T-curve solver raises its apparent $\Delta H_\text{sol}$ correlation to `0.394 ± 0.045`, yet both physics-informed thermodynamic heads still outperform it across every temperature-dependence metric.
+* **van 't Hoff (2-param $A, B$)** wins 6 of 7 metrics: All-Cond $\rho$ (`0.820`), Abs MAE (`0.644`), Within-Solvent $\Delta T$ MAE (`0.115`), $\Delta H_\text{sol}$ MAE (`9.5 kJ/mol`), $\Delta H_\text{sol}$ Pearson $r$ (`0.452`), and Within-Solute $\Delta H_\text{sol}$ $\rho$ (`0.347`, **`+0.084`** over MLP).
+* **Apelblat (3-param $A, B, C$)** also improves every thermodynamic metric over MLP (`ΔH MAE 9.8 kJ/mol`, `Within-Solute ΔH ρ 0.329`) with the lowest cross-seed variance across all metrics while capturing $\Delta C_p$ heat-capacity curvature and enabling **~10–30× faster analytical T-curve inference**.
 

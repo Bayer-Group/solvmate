@@ -41,8 +41,13 @@ pub fn solve_least_squares(
     // Build normal equations A * x = rhs where A = M^T W M (n x n symmetric) and rhs = M^T W y.
     let mut a = vec![0.0_f64; n * n];
     let mut rhs = vec![0.0_f64; n];
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut anchored = vec![false; n];
 
     for p in pairs {
+        if !p.delta_log_s.is_finite() || !p.weight.is_finite() {
+            return None;
+        }
         if p.idx_a >= n || p.idx_b >= n || p.idx_a == p.idx_b || p.weight <= 0.0 {
             continue;
         }
@@ -53,28 +58,59 @@ pub fn solve_least_squares(
         a[p.idx_b * n + p.idx_a] -= w;
         rhs[p.idx_a] -= w * p.delta_log_s;
         rhs[p.idx_b] += w * p.delta_log_s;
+        adj[p.idx_a].push(p.idx_b);
+        adj[p.idx_b].push(p.idx_a);
     }
 
-    let mut has_positive_anchor = false;
     for anc in anchors {
+        if !anc.log_s.is_finite() || !anc.weight.is_finite() {
+            return None;
+        }
         if anc.idx >= n || anc.weight <= 0.0 {
             continue;
         }
-        has_positive_anchor = true;
+        anchored[anc.idx] = true;
         a[anc.idx * n + anc.idx] += anc.weight;
         rhs[anc.idx] += anc.weight * anc.log_s;
     }
 
-    if !has_positive_anchor {
-        // Enforce sum_i s_i = 0 cleanly by adding (1/n) * 1 * 1^T to A (preserves relative diffs).
-        #[allow(clippy::cast_precision_loss)]
-        let gauge = 1.0_f64 / (n as f64);
-        for v in &mut a {
-            *v += gauge;
+    // For every connected component lacking any positive-weight anchor, enforce a zero-mean
+    // gauge (`sum_{i in C} s_i = 0`) cleanly by adding `(1/|C|) * 1_C * 1_C^T` to `A`.
+    let mut visited = vec![false; n];
+    let mut stack = Vec::new();
+    let mut comp = Vec::new();
+    for start in 0..n {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        stack.push(start);
+        comp.clear();
+        let mut comp_anchored = false;
+        while let Some(u) = stack.pop() {
+            comp.push(u);
+            if anchored[u] {
+                comp_anchored = true;
+            }
+            for &v in &adj[u] {
+                if !visited[v] {
+                    visited[v] = true;
+                    stack.push(v);
+                }
+            }
+        }
+        if !comp_anchored {
+            #[allow(clippy::cast_precision_loss)]
+            let gauge = 1.0_f64 / (comp.len() as f64);
+            for &u in &comp {
+                for &v in &comp {
+                    a[u * n + v] += gauge;
+                }
+            }
         }
     }
 
-    // Tiny diagonal regularization prevents singularity on disconnected pairwise subgraphs.
+    // Tiny diagonal regularization prevents numerical singularity on degenerate inputs.
     for i in 0..n {
         a[i * n + i] += 1e-12;
     }
@@ -95,7 +131,7 @@ fn gaussian_elimination_solve(n: usize, a: &mut [f64], b: &mut [f64]) -> Option<
                 pivot_row = row;
             }
         }
-        if max_abs < 1e-15 {
+        if !max_abs.is_finite() || max_abs < 1e-15 {
             return None;
         }
         if pivot_row != col {
@@ -108,6 +144,9 @@ fn gaussian_elimination_solve(n: usize, a: &mut [f64], b: &mut [f64]) -> Option<
         let pivot = a[col * n + col];
         for row in (col + 1)..n {
             let factor = a[row * n + col] / pivot;
+            if !factor.is_finite() {
+                return None;
+            }
             if factor == 0.0 {
                 continue;
             }
@@ -125,7 +164,11 @@ fn gaussian_elimination_solve(n: usize, a: &mut [f64], b: &mut [f64]) -> Option<
         for col in (row + 1)..n {
             sum -= a[row * n + col] * x[col];
         }
-        x[row] = sum / a[row * n + row];
+        let val = sum / a[row * n + row];
+        if !val.is_finite() {
+            return None;
+        }
+        x[row] = val;
     }
     Some(x)
 }
@@ -173,5 +216,53 @@ mod tests {
         assert!((sol[0] - (-2.0)).abs() < 1e-6, "sol={sol:?}");
         assert!((sol[1] - (-1.0)).abs() < 1e-6, "sol={sol:?}");
         assert!((sol[2] - (-0.5)).abs() < 1e-6, "sol={sol:?}");
+    }
+
+    #[test]
+    fn edge_cases_nan_inf_and_disconnected_components() {
+        assert!(solve_least_squares(0, &[], &[]).is_none());
+        assert_eq!(solve_least_squares(1, &[], &[]), Some(vec![0.0]));
+        let one_anc = solve_least_squares(1, &[], &[AnchorObs { idx: 0, log_s: -1.25, weight: 10.0 }])
+            .unwrap_or_default();
+        assert!((one_anc[0] - (-1.25)).abs() < 1e-9);
+
+        // Non-finite pair/anchor values must return None instead of propagating NaN
+        assert!(
+            solve_least_squares(
+                2,
+                &[PairwiseObs { idx_a: 0, idx_b: 1, delta_log_s: f64::NAN, weight: 1.0 }],
+                &[]
+            )
+            .is_none()
+        );
+        assert!(
+            solve_least_squares(
+                2,
+                &[],
+                &[AnchorObs { idx: 0, log_s: f64::INFINITY, weight: 1.0 }]
+            )
+            .is_none()
+        );
+        assert!(
+            solve_least_squares(
+                2,
+                &[PairwiseObs { idx_a: 0, idx_b: 1, delta_log_s: 1.0, weight: f64::INFINITY }],
+                &[]
+            )
+            .is_none()
+        );
+
+        // Disconnected components: {0, 1} anchored at 0=-2.0, {2, 3} unanchored with delta=+1.0
+        let pairs = [
+            PairwiseObs { idx_a: 0, idx_b: 1, delta_log_s: 0.8, weight: 1.0 },
+            PairwiseObs { idx_a: 2, idx_b: 3, delta_log_s: 1.0, weight: 1.0 },
+        ];
+        let anchors = [AnchorObs { idx: 0, log_s: -2.0, weight: 100.0 }];
+        let sol = solve_least_squares(4, &pairs, &anchors).unwrap_or_default();
+        assert!((sol[0] - (-2.0)).abs() < 1e-6, "sol={sol:?}");
+        assert!((sol[1] - (-1.2)).abs() < 1e-6, "sol={sol:?}");
+        // Unanchored component {2, 3} is cleanly zero-mean centered at [-0.5, +0.5]
+        assert!((sol[2] - (-0.5)).abs() < 1e-6, "sol={sol:?}");
+        assert!((sol[3] - 0.5).abs() < 1e-6, "sol={sol:?}");
     }
 }

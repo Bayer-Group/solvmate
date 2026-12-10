@@ -26,7 +26,7 @@ pub use checkpoint::{
 };
 pub use dataset::{
     EvalMetrics, Observation, SolubilityDataset, SoluteSplit, evaluate_model, kendall_tau_b,
-    spearman_rho,
+    parent_connectivity_key, spearman_rho,
 };
 pub use gnn::{BatchedGraph, GatedAttentionReadout, GineLayer, LayerNorm, Linear, MolEncoder};
 pub use model::{

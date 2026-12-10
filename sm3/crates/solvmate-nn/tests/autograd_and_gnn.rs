@@ -2,7 +2,8 @@
 
 use solvmate_chem::{EDGE_FEAT_DIM, NODE_FEAT_DIM, featurize_molecule, parse_smiles};
 use solvmate_nn::{
-    AdamW, AdamWConfig, BatchedGraph, Linear, MolEncoder, Param, Rng, Tape,
+    AdamW, AdamWConfig, BatchedGraph, Linear, ModelConfig, MolEncoder, Param, Rng, SolvmateModel,
+    Tape, TempHead, TrainingBatch, encode_temp_features,
 };
 
 /// Finite-difference numerical gradient check helper for a single `Param` inside a closure
@@ -288,4 +289,100 @@ fn adamw_overfits_small_molecular_batch() {
         final_loss < initial_loss * 0.05 && final_loss < 0.05,
         "expected AdamW to converge cleanly: initial={initial_loss}, final={final_loss}"
     );
+}
+
+#[test]
+fn finite_difference_checks_solvmate_model_all_temp_heads() {
+    // Public FDA-approved drugs & common solvents from BigSolDB v2.2 (Zenodo 22648301, CC-BY-4.0):
+    let solute_graphs: Vec<_> = [
+        "CC(=O)Oc1ccccc1C(=O)O",      // Aspirin (PubChem CID 2244)
+        "CC(C)Cc1ccc(C(C)C(=O)O)cc1", // Ibuprofen (PubChem CID 3672)
+    ]
+    .iter()
+    .map(|s| featurize_molecule(&parse_smiles(s).expect("parse solute")))
+    .collect();
+    let solvent_graphs: Vec<_> = [
+        "O",       // Water (PubChem CID 962)
+        "CCO",     // Ethanol (PubChem CID 702)
+        "CS(C)=O", // DMSO (PubChem CID 679)
+    ]
+    .iter()
+    .map(|s| featurize_molecule(&parse_smiles(s).expect("parse solvent")))
+    .collect();
+
+    let solu_refs: Vec<_> = solute_graphs.iter().collect();
+    let solv_refs: Vec<_> = solvent_graphs.iter().collect();
+
+    let obs_temp_k = vec![283.15_f32, 313.15, 298.15, 328.15, 298.15, 333.15];
+    let obs_temp_feats: Vec<f32> = obs_temp_k
+        .iter()
+        .flat_map(|&tk| encode_temp_features(tk))
+        .collect();
+
+    let full_batch = TrainingBatch {
+        solutes: BatchedGraph::from_graphs(&solu_refs),
+        solvents: BatchedGraph::from_graphs(&solv_refs),
+        obs_solute_idx: vec![0, 0, 0, 0, 1, 1],
+        obs_solvent_idx: vec![0, 0, 1, 2, 1, 1],
+        obs_temp_k: obs_temp_k.clone(),
+        obs_temp_feats: obs_temp_feats.clone(),
+        obs_log_s: vec![-2.1, -1.5, -0.4, 0.7, -0.2, 0.5],
+        // Mix of within-solvent T-pairs (0,1), (4,5) and cross-solvent pairs (0,2), (2,3)
+        pairs: vec![(0, 1), (0, 2), (2, 3), (4, 5)],
+    };
+    let empty_pairs_batch = TrainingBatch {
+        pairs: Vec::new(),
+        ..full_batch.clone()
+    };
+
+    for head in [TempHead::Mlp, TempHead::VantHoff, TempHead::Apelblat] {
+        for (case_name, batch) in [("joint", &full_batch), ("empty_pairs", &empty_pairs_batch)] {
+            let mut rng = Rng::new(100 + u64::from(head as u8));
+            let cfg = ModelConfig {
+                hidden_dim: 8,
+                num_layers: 1,
+                temp_head: head,
+                ..ModelConfig::default()
+            };
+            let mut model = SolvmateModel::new(cfg, -0.5, 1.1, &mut rng);
+
+            let eval_loss = |m: &SolvmateModel| -> f32 {
+                let mut tape = Tape::new_inference();
+                let (loss_var, _, _, _) = m.forward_training_batch(&mut tape, batch, 0.4, 1.0);
+                tape.item(loss_var)
+            };
+
+            let mut tape = Tape::new();
+            let (loss_var, abs_v, pair_v, pvars) =
+                model.forward_training_batch(&mut tape, batch, 0.4, 1.0);
+            assert!(abs_v.is_finite() && pair_v.is_finite());
+            tape.backward(loss_var);
+            model.accumulate_grads(&tape, &pvars);
+
+            let eps = 1e-3_f32;
+            let grads_snap: Vec<Vec<f32>> = model.params().iter().map(|p| p.grad.clone()).collect();
+            for (p_idx, grad_snap) in grads_snap.iter().enumerate() {
+                let n_elems = model.params()[p_idx].len();
+                for sample in 0..n_elems.min(3) {
+                    let elem_idx = (sample * 5) % n_elems;
+                    let orig = model.params()[p_idx].data[elem_idx];
+
+                    model.params_mut()[p_idx].data[elem_idx] = orig + eps;
+                    let lp = eval_loss(&model);
+                    model.params_mut()[p_idx].data[elem_idx] = orig - eps;
+                    let lm = eval_loss(&model);
+                    model.params_mut()[p_idx].data[elem_idx] = orig;
+
+                    let numeric = (lp - lm) / (2.0 * eps);
+                    let analytic = grad_snap[elem_idx];
+                    let diff = (analytic - numeric).abs();
+                    let denom = analytic.abs().max(numeric.abs()).max(1e-6);
+                    assert!(
+                        diff <= 3e-3 || diff / denom <= 3e-2,
+                        "SolvmateModel({head:?}, {case_name}) grad mismatch at param[{p_idx}][{elem_idx}]: analytic={analytic}, numeric={numeric}, diff={diff}"
+                    );
+                }
+            }
+        }
+    }
 }

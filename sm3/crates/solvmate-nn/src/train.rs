@@ -96,7 +96,11 @@ pub fn train_model(
 
     let mut best_model = model.clone();
     let mut best_epoch = 0_usize;
-    let mut best_val_metrics = evaluate_model(&model, dataset, &split.val_solutes);
+    let mut best_val_metrics = if config.epochs == 0 {
+        evaluate_model(&model, dataset, &split.val_solutes)
+    } else {
+        EvalMetrics::default()
+    };
     let mut best_score = f64::NEG_INFINITY;
 
     let mut train_ids = split.train_solutes.clone();

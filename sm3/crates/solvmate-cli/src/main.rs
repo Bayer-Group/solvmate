@@ -228,6 +228,7 @@ fn cmd_ablation(args: &[String]) -> Result<(), String> {
     let mut epochs = 40_usize;
     let mut hidden_dim = 96_usize;
     let mut num_layers = 3_usize;
+    let mut temp_head = ModelConfig::default().temp_head;
     let mut seeds_csv = "42,43,44".to_string();
     let mut csv_out: Option<PathBuf> = None;
 
@@ -238,6 +239,10 @@ fn cmd_ablation(args: &[String]) -> Result<(), String> {
             "--epochs" => epochs = parse_val(args, &mut i, "--epochs")?,
             "--hidden" => hidden_dim = parse_val(args, &mut i, "--hidden")?,
             "--layers" => num_layers = parse_val(args, &mut i, "--layers")?,
+            "--temp-head" => {
+                let raw = next_val(args, &mut i, "--temp-head")?;
+                temp_head = parse_temp_head(&raw)?;
+            }
             "--seeds" => seeds_csv = next_val(args, &mut i, "--seeds")?,
             "--csv" => csv_out = Some(PathBuf::from(next_val(args, &mut i, "--csv")?)),
             flag => return Err(format!("unknown ablation flag '{flag}'")),
@@ -260,10 +265,11 @@ fn cmd_ablation(args: &[String]) -> Result<(), String> {
     );
     let dataset = SolubilityDataset::load_bigsoldb_csv(&data_path)?;
     println!(
-        "Dataset: {} obs, {} solutes, {} solvents | hidden={hidden_dim}, layers={num_layers}, epochs={epochs}, seeds={seeds:?}\n",
+        "Dataset: {} obs, {} solutes, {} solvents | hidden={hidden_dim}, layers={num_layers}, temp_head={}, epochs={epochs}, seeds={seeds:?}\n",
         dataset.total_observations,
         dataset.solute_graphs.len(),
-        dataset.solvent_graphs.len()
+        dataset.solvent_graphs.len(),
+        temp_head.as_str()
     );
 
     let arms: [(&str, f32, f32); 3] = [
@@ -273,7 +279,7 @@ fn cmd_ablation(args: &[String]) -> Result<(), String> {
     ];
 
     let mut csv_rows = String::from(
-        "framing,abs_weight,pair_weight,seed,best_epoch,elapsed_s,all_cond_spearman,cross_solvent_spearman,cross_solvent_kendall,abs_mae,abs_rmse,abs_r2\n",
+        "temp_head,framing,abs_weight,pair_weight,seed,best_epoch,elapsed_s,all_cond_spearman,cross_solvent_spearman,cross_solvent_kendall,abs_mae,abs_rmse,abs_r2\n",
     );
 
     println!(
@@ -294,6 +300,7 @@ fn cmd_ablation(args: &[String]) -> Result<(), String> {
                 model: ModelConfig {
                     hidden_dim,
                     num_layers,
+                    temp_head,
                     ..ModelConfig::default()
                 },
                 epochs,
@@ -329,8 +336,13 @@ fn cmd_ablation(args: &[String]) -> Result<(), String> {
 
             let _ = writeln!(
                 csv_rows,
-                "\"{label}\",{abs_w},{pair_w},{seed},{},{:.2},{all_rho:.6},{cs_rho:.6},{cs_tau:.6},{:.6},{:.6},{:.6}",
-                summary.best_epoch, summary.elapsed_secs, m.abs_mae, m.abs_rmse, m.abs_r2
+                "{},\"{label}\",{abs_w},{pair_w},{seed},{},{:.2},{all_rho:.6},{cs_rho:.6},{cs_tau:.6},{:.6},{:.6},{:.6}",
+                temp_head.as_str(),
+                summary.best_epoch,
+                summary.elapsed_secs,
+                m.abs_mae,
+                m.abs_rmse,
+                m.abs_r2
             );
         }
 
@@ -550,7 +562,8 @@ fn cmd_rank(args: &[String]) -> Result<(), String> {
     let mw = solu_mol.molecular_weight();
 
     let mut specs: Vec<SolventSpec> = Vec::new();
-    for entry in solvents_csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+    let sep = if solvents_csv.contains(';') { ';' } else { ',' };
+    for entry in solvents_csv.split(sep).map(str::trim).filter(|s| !s.is_empty()) {
         specs.push(parse_solvent_entry(entry).map_err(|e| e.to_string())?);
     }
 
@@ -572,10 +585,7 @@ fn cmd_rank(args: &[String]) -> Result<(), String> {
         }
         let idx = specs
             .iter()
-            .position(|s| {
-                s.components == target_spec.components
-                    && (s.temp_k - target_spec.temp_k).abs() < 0.5
-            })
+            .position(|s| s.same_condition(&target_spec))
             .unwrap_or_else(|| {
                 let next = specs.len();
                 specs.push(target_spec);
@@ -653,7 +663,8 @@ fn cmd_t_curve(args: &[String]) -> Result<(), String> {
     let model = SolvmateModel::from_checkpoint_bytes(&bytes).map_err(|e| e.to_string())?;
 
     let mut base_specs = Vec::new();
-    for entry in solvents_csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+    let sep = if solvents_csv.contains(';') { ';' } else { ',' };
+    for entry in solvents_csv.split(sep).map(str::trim).filter(|s| !s.is_empty()) {
         base_specs.push(parse_solvent_entry(entry).map_err(|e| e.to_string())?);
     }
     let mut temps_c = Vec::new();
@@ -706,7 +717,7 @@ fn print_usage() {
         def_cfg.hidden_dim, def_cfg.num_layers
     );
     println!("  solvmate eval          --data <csv> --model <model.sm3> [--seed 42]");
-    println!("  solvmate ablation      --data <csv> [--epochs 40] [--hidden 96] [--layers 3] [--seeds 42,43,44] [--csv <out.csv>]");
+    println!("  solvmate ablation      --data <csv> [--epochs 40] [--hidden 96] [--layers 3] [--temp-head apelblat|vanthoff|mlp] [--seeds 42,43,44] [--csv <out.csv>]");
     println!("  solvmate ablation-temp --data <csv> [--epochs 40] [--hidden 96] [--layers 3] [--seeds 42,43,44] [--csv <out.csv>]");
     println!("  solvmate rank          --model <model.sm3> --solute <SMILES> [--solvents \"ethanol,water,...\"] [--anchor \"ethanol=-1.2\"]");
     println!("  solvmate t-curve       --model <model.sm3> --solute <SMILES> [--solvents \"ethanol,acetone\"] [--start -10] [--end 70] [--step 10]");

@@ -4,6 +4,7 @@
 //! common organic solvents, synonyms, lab abbreviations, German names, and direct SMILES
 //! fallback — plus melting/boiling points for liquid-range checks.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::smiles::{parse_smiles, to_canonical_smiles};
@@ -57,6 +58,39 @@ impl SolventSpec {
     pub const fn is_mixture(&self) -> bool {
         self.components.len() > 1
     }
+
+    /// Returns true if two solvent specifications represent the same solvent or mixture
+    /// composition regardless of component ordering, SMILES permutation, or small float rounding.
+    #[must_use]
+    pub fn same_mixture(&self, other: &Self) -> bool {
+        let map_a = canonical_mixture_fractions(&self.components);
+        let map_b = canonical_mixture_fractions(&other.components);
+        if map_a.len() != map_b.len() {
+            return false;
+        }
+        map_a.iter().all(|(smi, &frac_a)| {
+            map_b
+                .get(smi)
+                .is_some_and(|&frac_b| (frac_a - frac_b).abs() <= 1e-3)
+        })
+    }
+
+    /// Returns true if two solvent specifications have the same mixture composition
+    /// and match in temperature within `0.5 K`.
+    #[must_use]
+    pub fn same_condition(&self, other: &Self) -> bool {
+        (self.temp_k - other.temp_k).abs() < 0.5 && self.same_mixture(other)
+    }
+}
+
+fn canonical_mixture_fractions(components: &[SolventComponent]) -> BTreeMap<String, f32> {
+    let mut map: BTreeMap<String, f32> = BTreeMap::new();
+    for comp in components {
+        let key = parse_smiles(&comp.smiles)
+            .map_or_else(|_| comp.smiles.clone(), |m| to_canonical_smiles(&m));
+        *map.entry(key).or_insert(0.0) += comp.fraction;
+    }
+    map
 }
 
 /// Error returned when a solvent string, mixture ratio, or temperature cannot be parsed.

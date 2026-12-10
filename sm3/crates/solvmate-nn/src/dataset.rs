@@ -1,20 +1,24 @@
 //! `BigSolDB` 2.2 CSV loader, solute-grouped train/val/test splits, batch sampling,
 //! and ranking/regression evaluation metrics (Spearman ρ, Kendall τ, MAE, RMSE, R²).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
-use solvmate_chem::{MolGraph, featurize_molecule, parse_smiles, to_canonical_smiles};
+use solvmate_chem::{
+    BondStereo, Chirality, Element, MolGraph, Molecule, featurize_molecule, parse_smiles, perceive,
+    to_canonical_smiles,
+};
 
+use crate::autograd::Tape;
 use crate::gnn::BatchedGraph;
 use crate::model::{
-    SolvmateModel, TrainingBatch, VAN_T_HOFF_KJ_PER_B, encode_temp_features, encode_thermo_basis,
+    SolvmateModel, TempHead, TrainingBatch, VAN_T_HOFF_KJ_PER_B, encode_temp_features,
+    encode_thermo_basis,
 };
 use crate::rank::{AnchorObs, PairwiseObs, solve_least_squares};
 use crate::rng::Rng;
-use crate::autograd::Tape;
 
 /// One experimental solubility measurement from `BigSolDB` 2.2.
 #[derive(Debug, Clone, Copy)]
@@ -29,6 +33,11 @@ pub struct Observation {
 #[derive(Debug, Clone)]
 pub struct SolubilityDataset {
     pub solute_smiles: Vec<String>,
+    /// Stereo-stripped largest-fragment canonical SMILES per solute (used to prevent
+    /// salt/hydrate/enantiomer/diastereomer split leakage across train/val/test).
+    pub solute_parent_keys: Vec<String>,
+    /// Optional `PubChem_CID` per solute (used to group tautomers/duplicates during splitting).
+    pub solute_pubchem_cids: Vec<Option<String>>,
     pub solute_graphs: Vec<MolGraph>,
     pub solvent_smiles: Vec<String>,
     pub solvent_graphs: Vec<MolGraph>,
@@ -111,6 +120,8 @@ impl SolubilityDataset {
 
         let mut solute_map: HashMap<String, usize> = HashMap::new();
         let mut solute_smiles = Vec::new();
+        let mut solute_parent_keys = Vec::new();
+        let mut solute_pubchem_cids: Vec<Option<String>> = Vec::new();
         let mut solute_graphs = Vec::new();
         let mut by_solute: Vec<Vec<Observation>> = Vec::new();
 
@@ -126,7 +137,7 @@ impl SolubilityDataset {
             if line_idx == 0 || line.trim().is_empty() {
                 continue;
             }
-            let cols = csv_first_cols(&line, 7);
+            let cols = csv_first_cols(&line, 11);
             if cols.len() < 7 {
                 skipped_rows += 1;
                 continue;
@@ -135,6 +146,10 @@ impl SolubilityDataset {
             let raw_temp = cols[1].trim();
             let raw_solv = cols[3].trim();
             let raw_logs = cols[6].trim();
+            let raw_cid = cols
+                .get(10)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty() && *s != "-");
 
             if raw_solu.is_empty()
                 || raw_solu == "-"
@@ -168,7 +183,10 @@ impl SolubilityDataset {
                     id
                 } else {
                     let id = solute_graphs.len();
+                    let parent_key = parent_connectivity_key(&mol);
                     solute_smiles.push(can.clone());
+                    solute_parent_keys.push(parent_key);
+                    solute_pubchem_cids.push(raw_cid.map(str::to_string));
                     solute_graphs.push(featurize_molecule(&mol));
                     by_solute.push(Vec::new());
                     solute_map.insert(can, id);
@@ -176,6 +194,11 @@ impl SolubilityDataset {
                     id
                 }
             };
+            if solute_pubchem_cids[solute_id].is_none()
+                && let Some(cid) = raw_cid
+            {
+                solute_pubchem_cids[solute_id] = Some(cid.to_string());
+            }
 
             let solvent_id = if let Some(&id) = solvent_map.get(raw_solv) {
                 id
@@ -213,6 +236,8 @@ impl SolubilityDataset {
 
         Ok(Self {
             solute_smiles,
+            solute_parent_keys,
+            solute_pubchem_cids,
             solute_graphs,
             solvent_smiles,
             solvent_graphs,
@@ -222,28 +247,81 @@ impl SolubilityDataset {
         })
     }
 
-    /// Creates a deterministic solute-disjoint `(train, val, test)` split (e.g. `0.8, 0.1, 0.1`).
+    /// Creates a deterministic parent-grouped solute-disjoint `(train, val, test)` split
+    /// (e.g. `0.8, 0.1, 0.1`).
     ///
-    /// Every solute appears in strictly one split so validation/test measure true unseen-solute generalization.
+    /// Solutes sharing the same stereo-stripped largest-fragment parent scaffold (salts,
+    /// hydrates, enantiomers, diastereomers, racemates) or the same `PubChem_CID` (tautomers)
+    /// are assigned together to strictly one split, preventing cross-split data leakage.
     #[must_use]
     pub fn split_by_solute(&self, train_frac: f32, val_frac: f32, seed: u64) -> SoluteSplit {
-        let mut ids: Vec<usize> = (0..self.solute_graphs.len()).collect();
-        let mut rng = Rng::new(seed);
-        rng.shuffle(&mut ids);
+        let n = self.solute_graphs.len();
+        if n == 0 {
+            return SoluteSplit {
+                train_solutes: Vec::new(),
+                val_solutes: Vec::new(),
+                test_solutes: Vec::new(),
+            };
+        }
 
-        let n = ids.len();
+        // Union-find grouping solutes by parent connectivity key and PubChem CID
+        let mut parent: Vec<usize> = (0..n).collect();
+        let mut key_owner: HashMap<&str, usize> = HashMap::new();
+        for (i, key) in self.solute_parent_keys.iter().enumerate() {
+            if key.is_empty() {
+                continue;
+            }
+            if let Some(&first) = key_owner.get(key.as_str()) {
+                uf_union(&mut parent, first, i);
+            } else {
+                key_owner.insert(key.as_str(), i);
+            }
+        }
+        let mut cid_owner: HashMap<&str, usize> = HashMap::new();
+        for (i, cid_opt) in self.solute_pubchem_cids.iter().enumerate() {
+            if let Some(cid) = cid_opt.as_deref() {
+                if let Some(&first) = cid_owner.get(cid) {
+                    uf_union(&mut parent, first, i);
+                } else {
+                    cid_owner.insert(cid, i);
+                }
+            }
+        }
+
+        let mut grouped: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for i in 0..n {
+            let root = uf_find(&mut parent, i);
+            grouped.entry(root).or_default().push(i);
+        }
+        let mut groups: Vec<Vec<usize>> = grouped.into_values().collect();
+        let mut rng = Rng::new(seed);
+        rng.shuffle(&mut groups);
+
         #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let n_train = ((n as f32) * train_frac).round() as usize;
         #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let n_val = ((n as f32) * val_frac).round() as usize;
-
         let n_train = n_train.min(n);
         let n_val = n_val.min(n.saturating_sub(n_train));
 
+        let mut train_solutes = Vec::with_capacity(n_train);
+        let mut val_solutes = Vec::with_capacity(n_val);
+        let mut test_solutes = Vec::with_capacity(n.saturating_sub(n_train + n_val));
+
+        for g in groups {
+            if train_solutes.len() < n_train {
+                train_solutes.extend(g);
+            } else if val_solutes.len() < n_val {
+                val_solutes.extend(g);
+            } else {
+                test_solutes.extend(g);
+            }
+        }
+
         SoluteSplit {
-            train_solutes: ids[..n_train].to_vec(),
-            val_solutes: ids[n_train..n_train + n_val].to_vec(),
-            test_solutes: ids[n_train + n_val..].to_vec(),
+            train_solutes,
+            val_solutes,
+            test_solutes,
         }
     }
 
@@ -333,12 +411,15 @@ impl SolubilityDataset {
             let obs_end = obs_solute_idx.len();
             let k = obs_end - obs_start;
 
-            // Sample within-solute pairs (a, b) with distinct measurements.
+            // Sample within-solute pairs (a, b) with distinct (solvent, T) conditions and measurements.
+            // Pairs at identical (solvent, T) have identically zero antisymmetric prediction & gradient.
             if k >= 2 {
                 let mut cand_pairs = Vec::with_capacity(k * (k - 1) / 2);
                 for i in obs_start..obs_end {
                     for j in (i + 1)..obs_end {
-                        if (obs_log_s[j] - obs_log_s[i]).abs() >= 0.05 {
+                        let same_cond = obs_solvent_idx[i] == obs_solvent_idx[j]
+                            && (obs_temp_k[i] - obs_temp_k[j]).abs() < 0.5;
+                        if !same_cond && (obs_log_s[j] - obs_log_s[i]).abs() >= 0.05 {
                             cand_pairs.push((i, j));
                         }
                     }
@@ -440,42 +521,70 @@ pub fn evaluate_model(
         all_y_true.extend_from_slice(&y_true);
         all_y_pred.extend_from_slice(&abs_preds);
 
-        // 0) Within-solvent temperature-dependence & apparent dH_sol evaluation
-        let mut by_solvent: HashMap<usize, Vec<usize>> = HashMap::new();
+        // 0) Within-solvent temperature-dependence & apparent dH_sol evaluation.
+        //    For thermodynamic heads (VantHoff/Apelblat), within a single solvent `predict_t_curves`
+        //    differs from `abs_preds` only by a T-independent offset `a_cal[s] - a_ref[s]`, so
+        //    within-solvent deltas and OLS slopes match `abs_preds` algebraically.
+        //    For `TempHead::Mlp`, `predict_t_curves` runs the joint pairwise + abs-anchor solver
+        //    (`score_subset`), so we score `Mlp` via `score_subset` for a strictly fair comparison.
+        let mut by_solvent: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (idx, obs) in obs_list.iter().enumerate() {
             by_solvent.entry(obs.solvent_id).or_default().push(idx);
         }
         let mut solute_dh_true = Vec::new();
         let mut solute_dh_pred = Vec::new();
-        for idxs in by_solvent.values() {
-            if idxs.len() < 2 {
+        for idxs_raw in by_solvent.values() {
+            if idxs_raw.len() < 2 {
                 continue;
             }
-            for a_pos in 0..idxs.len() {
-                let ia = idxs[a_pos];
-                for &ib in &idxs[a_pos + 1..] {
+            let mut sorted_idxs = idxs_raw.clone();
+            sorted_idxs.sort_by(|&a, &b| obs_list[a].temp_k.total_cmp(&obs_list[b].temp_k));
+            let eval_idxs: Vec<usize> = if model.config.temp_head == TempHead::Mlp && sorted_idxs.len() > 48 {
+                evenly_spaced_indices(sorted_idxs.len(), 48)
+                    .into_iter()
+                    .map(|p| sorted_idxs[p])
+                    .collect()
+            } else {
+                sorted_idxs
+            };
+            let curve_preds: Vec<f64> = if model.config.temp_head == TempHead::Mlp {
+                let (joint_ranked, _, _, _) = score_subset(
+                    model,
+                    &mut tape,
+                    z_solu,
+                    &z_conds,
+                    &temps_k,
+                    &t_shifts_norm,
+                    &abs_preds,
+                    &y_true,
+                    &eval_idxs,
+                );
+                joint_ranked
+            } else {
+                eval_idxs.iter().map(|&idx| abs_preds[idx]).collect()
+            };
+
+            for a_pos in 0..eval_idxs.len() {
+                let ia = eval_idxs[a_pos];
+                for b_pos in (a_pos + 1)..eval_idxs.len() {
+                    let ib = eval_idxs[b_pos];
                     if (obs_list[ib].temp_k - obs_list[ia].temp_k).abs() >= 10.0 {
                         let d_true = y_true[ib] - y_true[ia];
-                        let d_pred = abs_preds[ib] - abs_preds[ia];
+                        let d_pred = curve_preds[b_pos] - curve_preds[a_pos];
                         temp_delta_errs.push((d_pred - d_true).abs());
                     }
                 }
             }
-            if idxs.len() >= 4 {
-                let mut t_min = f32::INFINITY;
-                let mut t_max = f32::NEG_INFINITY;
-                for &idx in idxs {
-                    t_min = t_min.min(obs_list[idx].temp_k);
-                    t_max = t_max.max(obs_list[idx].temp_k);
-                }
+            if eval_idxs.len() >= 4 {
+                let t_min = obs_list[eval_idxs[0]].temp_k;
+                let t_max = obs_list[eval_idxs[eval_idxs.len() - 1]].temp_k;
                 if t_max - t_min >= 20.0 {
-                    let phis: Vec<f64> = idxs
+                    let phis: Vec<f64> = eval_idxs
                         .iter()
                         .map(|&idx| f64::from(encode_thermo_basis(obs_list[idx].temp_k)[0]))
                         .collect();
-                    let yt: Vec<f64> = idxs.iter().map(|&idx| y_true[idx]).collect();
-                    let yp: Vec<f64> = idxs.iter().map(|&idx| abs_preds[idx]).collect();
-                    if let (Some(bt), Some(bp)) = (ols_slope(&phis, &yt), ols_slope(&phis, &yp)) {
+                    let yt: Vec<f64> = eval_idxs.iter().map(|&idx| y_true[idx]).collect();
+                    if let (Some(bt), Some(bp)) = (ols_slope(&phis, &yt), ols_slope(&phis, &curve_preds)) {
                         let dht = bt * VAN_T_HOFF_KJ_PER_B;
                         let dhp = bp * VAN_T_HOFF_KJ_PER_B;
                         dh_true_all.push(dht);
@@ -492,10 +601,9 @@ pub fn evaluate_model(
             within_solute_dh_rhos.push(rho_dh);
         }
 
-        // 1) Overall ranking (all solvents + temperatures, subsampled to <= 48 points)
+        // 1) Overall ranking (all solvents + temperatures, evenly subsampled to <= 48 points)
         if n >= 3 {
-            let step = (n / 48).max(1);
-            let sub_idx: Vec<usize> = (0..n).step_by(step).take(48).collect();
+            let sub_idx = evenly_spaced_indices(n, 48);
             if sub_idx.len() >= 3 {
                 let (joint_ranked, pair_ranked, sub_abs, sub_true) = score_subset(
                     model,
@@ -541,7 +649,8 @@ pub fn evaluate_model(
             let mut cs_idx: Vec<usize> = best_per_solvent.values().map(|&(i, _)| i).collect();
             cs_idx.sort_unstable();
             if cs_idx.len() > 48 {
-                cs_idx.truncate(48);
+                let pick = evenly_spaced_indices(cs_idx.len(), 48);
+                cs_idx = pick.into_iter().map(|p| cs_idx[p]).collect();
             }
             let (joint_ranked, pair_ranked, sub_abs, sub_true) = score_subset(
                 model,
@@ -684,7 +793,11 @@ fn score_subset(
 }
 
 fn ols_slope(xs: &[f64], ys: &[f64]) -> Option<f64> {
-    if xs.len() < 2 || xs.len() != ys.len() {
+    if xs.len() < 2
+        || xs.len() != ys.len()
+        || !xs.iter().all(|v| v.is_finite())
+        || !ys.iter().all(|v| v.is_finite())
+    {
         return None;
     }
     let mx = mean_slice(xs);
@@ -696,11 +809,167 @@ fn ols_slope(xs: &[f64], ys: &[f64]) -> Option<f64> {
         num += dx * (y - my);
         den += dx * dx;
     }
-    if den < 1e-12 {
+    if !den.is_finite() || den < 1e-12 {
         None
     } else {
-        Some(num / den)
+        let slope = num / den;
+        slope.is_finite().then_some(slope)
     }
+}
+
+/// Returns up to `max_k` indices uniformly spanning `0..n` (covering both endpoints when `n > max_k >= 2`).
+fn evenly_spaced_indices(n: usize, max_k: usize) -> Vec<usize> {
+    if n <= max_k {
+        return (0..n).collect();
+    }
+    if max_k == 0 {
+        return Vec::new();
+    }
+    if max_k == 1 {
+        return vec![0];
+    }
+    (0..max_k).map(|i| i * (n - 1) / (max_k - 1)).collect()
+}
+
+fn uf_find(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
+
+fn uf_union(parent: &mut [usize], a: usize, b: usize) {
+    let ra = uf_find(parent, a);
+    let rb = uf_find(parent, b);
+    if ra != rb {
+        if ra < rb {
+            parent[rb] = ra;
+        } else {
+            parent[ra] = rb;
+        }
+    }
+}
+
+/// Computes a stereo-stripped, largest-fragment canonical SMILES key for solute split grouping.
+///
+/// Groups anhydrous/hydrate forms, salts/free bases, enantiomers, racemates, and diastereomers
+/// sharing the same organic parent connectivity so they never leak across train/val/test splits.
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn parent_connectivity_key(mol: &Molecule) -> String {
+    let n = mol.atoms.len();
+    if n == 0 {
+        return String::new();
+    }
+
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for b in &mol.bonds {
+        adj[b.u].push(b.v);
+        adj[b.v].push(b.u);
+    }
+
+    let mut visited = vec![false; n];
+    let mut components: Vec<Vec<usize>> = Vec::new();
+    let mut stack = Vec::new();
+    for start in 0..n {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        stack.push(start);
+        let mut comp = Vec::new();
+        while let Some(u) = stack.pop() {
+            comp.push(u);
+            for &v in &adj[u] {
+                if !visited[v] {
+                    visited[v] = true;
+                    stack.push(v);
+                }
+            }
+        }
+        components.push(comp);
+    }
+
+    let multi_component = components.len() > 1;
+    let mut best: Option<(usize, usize, String)> = None;
+
+    for comp in &components {
+        let heavy_count = comp
+            .iter()
+            .filter(|&&idx| mol.atoms[idx].element != Element::H)
+            .count();
+        let mut old_to_new = vec![usize::MAX; n];
+        let mut sub = Molecule::new();
+        for (new_idx, &old_idx) in comp.iter().enumerate() {
+            old_to_new[old_idx] = new_idx;
+            let mut atom = mol.atoms[old_idx].clone();
+            atom.chirality = Chirality::None;
+            atom.isotope = None;
+            atom.atom_class = None;
+            sub.add_atom(atom);
+        }
+        for b in &mol.bonds {
+            let na = old_to_new[b.u];
+            let nb = old_to_new[b.v];
+            if na != usize::MAX && nb != usize::MAX {
+                let mut bond = *b;
+                bond.u = na;
+                bond.v = nb;
+                bond.stereo = BondStereo::None;
+                let _ = sub.add_bond(bond);
+            }
+        }
+
+        // Neutralize simple counterion-balanced salt protonation on multi-component entries
+        // (e.g., R-NH3+ . Cl- -> R-NH2; R-COO- . Na+ -> R-COOH) without disturbing zwitterions/nitro.
+        if multi_component {
+            let sub_n = sub.atoms.len();
+            let mut has_neg_nbr = vec![false; sub_n];
+            let mut has_pos_nbr = vec![false; sub_n];
+            let mut deg = vec![0_usize; sub_n];
+            for b in &sub.bonds {
+                deg[b.u] += 1;
+                deg[b.v] += 1;
+                if sub.atoms[b.v].formal_charge < 0 {
+                    has_neg_nbr[b.u] = true;
+                }
+                if sub.atoms[b.u].formal_charge < 0 {
+                    has_neg_nbr[b.v] = true;
+                }
+                if sub.atoms[b.v].formal_charge > 0 {
+                    has_pos_nbr[b.u] = true;
+                }
+                if sub.atoms[b.u].formal_charge > 0 {
+                    has_pos_nbr[b.v] = true;
+                }
+            }
+            for i in 0..sub_n {
+                let a = &mut sub.atoms[i];
+                let is_protonated_base = a.formal_charge == 1
+                    && a.element == Element::N
+                    && a.implicit_hs >= 1
+                    && !has_neg_nbr[i];
+                let is_deprotonated_acid = a.formal_charge == -1
+                    && a.element == Element::O
+                    && deg[i] == 1
+                    && !has_pos_nbr[i];
+                if is_protonated_base || is_deprotonated_acid {
+                    a.formal_charge = 0;
+                    a.explicit_hs = None;
+                }
+            }
+        }
+
+        perceive(&mut sub);
+        let can = to_canonical_smiles(&sub);
+        let candidate = (heavy_count, comp.len(), can);
+        if best.as_ref().is_none_or(|cur| candidate > *cur) {
+            best = Some(candidate);
+        }
+    }
+
+    best.map_or_else(String::new, |(_, _, can)| can)
 }
 
 fn mean_slice(xs: &[f64]) -> f64 {
@@ -750,7 +1019,11 @@ fn regression_metrics(y_true: &[f64], y_pred: &[f64]) -> (f64, f64, f64) {
 /// Computes Spearman's rank correlation $\rho$ with average tie ranks.
 #[must_use]
 pub fn spearman_rho(x: &[f64], y: &[f64]) -> Option<f64> {
-    if x.len() != y.len() || x.len() < 2 {
+    if x.len() != y.len()
+        || x.len() < 2
+        || !x.iter().all(|v| v.is_finite())
+        || !y.iter().all(|v| v.is_finite())
+    {
         return None;
     }
     let rx = average_ranks(x);
@@ -762,7 +1035,11 @@ pub fn spearman_rho(x: &[f64], y: &[f64]) -> Option<f64> {
 #[must_use]
 pub fn kendall_tau_b(x: &[f64], y: &[f64]) -> Option<f64> {
     let n = x.len();
-    if n != y.len() || n < 2 {
+    if n != y.len()
+        || n < 2
+        || !x.iter().all(|v| v.is_finite())
+        || !y.iter().all(|v| v.is_finite())
+    {
         return None;
     }
     let mut concordant = 0.0_f64;
@@ -791,7 +1068,7 @@ pub fn kendall_tau_b(x: &[f64], y: &[f64]) -> Option<f64> {
         }
     }
     let denom = ((concordant + discordant + ties_x) * (concordant + discordant + ties_y)).sqrt();
-    if denom < 1e-12 {
+    if !denom.is_finite() || denom < 1e-12 {
         None
     } else {
         Some((concordant - discordant) / denom)
@@ -820,6 +1097,13 @@ fn average_ranks(vals: &[f64]) -> Vec<f64> {
 }
 
 fn pearson_r(x: &[f64], y: &[f64]) -> Option<f64> {
+    if x.len() != y.len()
+        || x.len() < 2
+        || !x.iter().all(|v| v.is_finite())
+        || !y.iter().all(|v| v.is_finite())
+    {
+        return None;
+    }
     #[allow(clippy::cast_precision_loss)]
     let n = x.len() as f64;
     let mx = x.iter().sum::<f64>() / n;
@@ -835,7 +1119,12 @@ fn pearson_r(x: &[f64], y: &[f64]) -> Option<f64> {
         sy += dy * dy;
     }
     let denom = (sx * sy).sqrt();
-    if denom < 1e-12 { None } else { Some(num / denom) }
+    if !denom.is_finite() || denom < 1e-12 {
+        None
+    } else {
+        let r = num / denom;
+        r.is_finite().then_some(r)
+    }
 }
 
 /// Splits the first `max_cols` fields of an RFC 4180 CSV line (handling quoted commas).
@@ -877,6 +1166,7 @@ fn csv_first_cols(line: &str, max_cols: usize) -> Vec<String> {
 }
 
 #[cfg(test)]
+#[allow(clippy::panic)]
 mod tests {
     use super::*;
 
@@ -889,5 +1179,112 @@ mod tests {
         assert!((spearman_rho(&a, &rev).unwrap_or(0.0) - (-1.0)).abs() < 1e-12);
         assert!((kendall_tau_b(&a, &b).unwrap_or(0.0) - 1.0).abs() < 1e-12);
         assert!((kendall_tau_b(&a, &rev).unwrap_or(0.0) - (-1.0)).abs() < 1e-12);
+
+        // NaN and Inf inputs must return None rather than corrupting aggregates
+        let with_nan = [1.0, f64::NAN, 3.0, 4.0, 5.0];
+        let with_inf = [1.0, 2.0, f64::INFINITY, 4.0, 5.0];
+        assert!(spearman_rho(&with_nan, &b).is_none());
+        assert!(kendall_tau_b(&a, &with_inf).is_none());
+        assert!(pearson_r(&with_nan, &b).is_none());
+        assert!(ols_slope(&with_inf, &b).is_none());
+
+        // Evenly spaced subsampling covers both endpoints uniformly
+        let sub = evenly_spaced_indices(60, 48);
+        assert_eq!(sub.len(), 48);
+        assert_eq!(sub[0], 0);
+        assert_eq!(sub[47], 59);
+        assert!(sub.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn parent_connectivity_key_and_split_prevent_salt_hydrate_stereo_leakage() {
+        // Public compounds from BigSolDB v2.2 (Zenodo 22648301, CC-BY-4.0):
+        let parse_key = |s: &str| {
+            let m = parse_smiles(s).unwrap_or_else(|e| panic!("parse failed for {s}: {e}"));
+            parent_connectivity_key(&m)
+        };
+
+        // Gabapentin (CID 3446) vs Gabapentin monohydrate (CID 14598836)
+        assert_eq!(
+            parse_key("NCC1(CC(=O)O)CCCCC1"),
+            parse_key("NCC1(CC(=O)O)CCCCC1.O")
+        );
+        // Ofloxacin (CID 4583) vs Levofloxacin (CID 149096)
+        assert_eq!(
+            parse_key("CC1COc2c(N3CCN(C)CC3)c(F)cc3c(=O)c(C(=O)O)cn1c23"),
+            parse_key("C[C@H]1COc2c(N3CCN(C)CC3)c(F)cc3c(=O)c(C(=O)O)cn1c23")
+        );
+        // L-tryptophan (CID 6305) vs D-tryptophan (CID 9060)
+        assert_eq!(
+            parse_key("N[C@@H](Cc1c[nH]c2ccccc12)C(=O)O"),
+            parse_key("N[C@H](Cc1c[nH]c2ccccc12)C(=O)O")
+        );
+        // Fumaric acid (CID 444972) vs Maleic acid (CID 444266):
+        // Distinct canonical SMILES (separate solute_ids) but same parent split key!
+        let fum = parse_smiles("O=C(O)/C=C/C(=O)O").unwrap_or_else(|e| panic!("{e}"));
+        let mal = parse_smiles("O=C(O)/C=C\\C(=O)O").unwrap_or_else(|e| panic!("{e}"));
+        assert_ne!(to_canonical_smiles(&fum), to_canonical_smiles(&mal));
+        assert_eq!(parent_connectivity_key(&fum), parent_connectivity_key(&mal));
+
+        // Distinct drugs remain distinct: Aspirin (CID 2244) vs Ibuprofen (CID 3672)
+        assert_ne!(
+            parse_key("CC(=O)Oc1ccccc1C(=O)O"),
+            parse_key("CC(C)Cc1ccc(C(C)C(=O)O)cc1")
+        );
+
+        // Verify split_by_solute never splits same parent key or same PubChem CID across splits
+        let entries: [(&str, Option<&str>); 10] = [
+            ("NCC1(CC(=O)O)CCCCC1", Some("3446")),             // Gabapentin
+            ("NCC1(CC(=O)O)CCCCC1.O", Some("14598836")),       // Gabapentin monohydrate
+            ("N[C@@H](Cc1c[nH]c2ccccc12)C(=O)O", Some("6305")), // L-tryptophan
+            ("N[C@H](Cc1c[nH]c2ccccc12)C(=O)O", Some("9060")),  // D-tryptophan
+            ("N#CN=C(N)N", Some("10005")),                      // Cyanoguanidine tautomer 1
+            ("N#CNC(=N)N", Some("10005")),                      // Cyanoguanidine tautomer 2
+            ("CC(=O)Oc1ccccc1C(=O)O", Some("2244")),            // Aspirin
+            ("CC(C)Cc1ccc(C(C)C(=O)O)cc1", Some("3672")),       // Ibuprofen
+            ("Cn1c(=O)c2c(ncn2C)n(C)c1=O", Some("2519")),       // Caffeine
+            ("CC(=O)Nc1ccc(O)cc1", Some("1983")),               // Paracetamol
+        ];
+        let mut solute_smiles = Vec::new();
+        let mut solute_parent_keys = Vec::new();
+        let mut solute_pubchem_cids = Vec::new();
+        let mut solute_graphs = Vec::new();
+        let mut by_solute = Vec::new();
+        for (smi, cid) in entries {
+            let m = parse_smiles(smi).unwrap_or_else(|e| panic!("{e}"));
+            solute_smiles.push(to_canonical_smiles(&m));
+            solute_parent_keys.push(parent_connectivity_key(&m));
+            solute_pubchem_cids.push(cid.map(str::to_string));
+            solute_graphs.push(featurize_molecule(&m));
+            by_solute.push(Vec::new());
+        }
+        let ds = SolubilityDataset {
+            solute_smiles,
+            solute_parent_keys,
+            solute_pubchem_cids,
+            solute_graphs,
+            solvent_smiles: Vec::new(),
+            solvent_graphs: Vec::new(),
+            by_solute,
+            total_observations: 0,
+            skipped_rows: 0,
+        };
+
+        for seed in 1..=10 {
+            let sp = ds.split_by_solute(0.6, 0.2, seed);
+            let split_of = |id: usize| -> usize {
+                if sp.train_solutes.contains(&id) {
+                    0
+                } else if sp.val_solutes.contains(&id) {
+                    1
+                } else {
+                    2
+                }
+            };
+            // Paired entries (0,1), (2,3), (4,5) must ALWAYS land in the same split!
+            assert_eq!(split_of(0), split_of(1), "hydrate split leak on seed {seed}");
+            assert_eq!(split_of(2), split_of(3), "enantiomer split leak on seed {seed}");
+            assert_eq!(split_of(4), split_of(5), "same-CID tautomer leak on seed {seed}");
+        }
     }
 }
