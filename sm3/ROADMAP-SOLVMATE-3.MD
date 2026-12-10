@@ -51,14 +51,14 @@ sm3/
 └── web/                        # Thin static HTML/CSS/Worker shell (zero backend)
 ```
 
-### Estimated Codebase Size (~7,500 – 10,500 LOC)
+### Shipped Codebase Size (`~17,000 LOC`, 0 external Cargo crates, 0 npm packages)
 
-| Crate / Subsystem | Est. LOC | Scope |
-| :--- | :---: | :--- |
-| `solvmate-chem` | 2,000 – 3,000 | OpenSMILES parser/writer, sanitization, valence, Hückel aromaticity, ring & stereo perception, graph featurizer, Molfile V2000 I/O, embedded solvent/synonym/mixture/temperature parser |
-| `solvmate-nn` | 1,800 – 2,500 | `Tensor`, tiled `matmul` + `Accelerate` `cblas_sgemm` FFI, arena reverse-mode autograd (`~15` ops), lean GNN (`GINEConv` / `D-MPNN` + gated attention readout), Siamese pairwise + absolute models, AdamW, `std::thread::scope` batching, least-squares solver, binary checkpoint I/O, finite-difference gradient tests |
-| `solvmate-sketcher` | 3,000 – 4,500 *(+800–1,500 with SMILES→2D layout)* | Headless 2D editor state machine (`Event -> Vec<DrawCmd>`), hit-testing, angle snapping, ring fusion, stereo wedges → OpenSMILES, undo/redo, V2000 paste, behavioral rule test suite |
-| `solvmate-web` & `solvmate-cli` | 700 – 1,200 | WASM bindings, Web Worker runner, interactive SVG bar/T-curve charts, Canvas2D/SVG sketcher renderer, CLI subcommands |
+| Crate / Subsystem | Shipped Scope |
+| :--- | :--- |
+| `solvmate-chem` | OpenSMILES parser & permutation-invariant canonical writer (`@`/`@@`, `/`/`\`), backtracking Kekulizer, valence/radicals, Hückel aromaticity, ring (3–8) & HBD/HBA perception, OOV-safe graph featurizer, Molfile V2000 I/O, embedded solvent/synonym/mp/bp dictionary & mixture/temperature parser |
+| `solvmate-nn` | Arena reverse-mode autograd, tiled pure-Rust GEMM + macOS `Accelerate` `cblas_sgemm` AMX FFI, `GINEConv` + gated attention readout, Siamese antisymmetric model with configurable temperature heads (`Mlp`, `VantHoff`, `Apelblat`), `AdamW`, parent-grouped BigSolDB 2.2 loader/evaluator, weighted least-squares ranker with multi-T anchor calibration, `SM3W` `f16`/`f32` checkpoints, finite-difference gradient tests |
+| `solvmate-sketcher` | Headless 2D editor state machine (`Event -> Vec<DrawCmd>`), hit-testing, smart sprouting, mouse-side ring fusion, stereo wedges → canonical OpenSMILES, SMILES → 2D coordinate layout, undo/redo, V2000 I/O, automated `R1`–`R27` behavioral test suite |
+| `solvmate-web` & `solvmate-cli` | Raw C-ABI WASM bridge (`~484 KiB`), Web Worker inference with `CacheStorage`, collapsible Canvas2D sketcher, interactive SVG bar & T-curve charts (linear/log scale, liquid-range shading, CSV/SVG export), and standalone CLI (`train`, `eval`, `ablation`, `ablation-temp`, `rank`, `t-curve`) |
 
 ---
 
@@ -74,9 +74,12 @@ sm3/
   * Link macOS's built-in `Accelerate.framework` (`#[cfg(target_os = "macos")] #[link(name = "Accelerate", kind = "framework")]`) for `cblas_sgemm` on Apple AMX (~1–4 TFLOPS `f32`).
   * Pack mini-batches into a single disjoint super-graph so GEMM dimensions saturate AMX.
   * Parallelize non-GEMM/batch work with `std::thread::scope` (setting `VECLIB_MAXIMUM_THREADS=1` when parallelizing outside GEMM to avoid P-core oversubscription) + `-C target-cpu=native` for ARM NEON SIMD.
-  * Expected training time on an Apple Silicon MacBook (lean GNN + unique-molecule batching, ~200 epochs): **~2–8 minutes** (roughly ~1.5–4× slower than an entry cloud GPU like T4, and ~5–15× slower than an RTX 4090/A100, while ~10–50× faster than naive pure Rust).
+  * **Measured on Apple Silicon MacBook:** `351.4 GFLOPS` via Accelerate AMX (`6.5×` over pure-Rust NEON), **~0.50 s/epoch** (`~31 s` for a full 60-epoch training run on `122,249` BigSolDB v2.2 observations; see `sm3/experiments/README.md`).
+* **Physics-Informed Thermodynamic Heads (`VantHoff` & Orthogonalized `Apelblat`):**
+  * Instead of feeding raw temperature features into an unconstrained MLP, the model predicts solvent-specific thermodynamic parameters $(A, B)$ (`VantHoff`) or $(A, B, C)$ (`Apelblat` / Clarke–Glew centered at $T_0 = 298.15\text{ K}$), exposing apparent enthalpy of solution $\Delta H_\text{sol}(u, v) = 19.145\,B(u, v)\text{ kJ/mol}$ directly and enabling **~10–30× faster analytical T-curve inference**.
+  * Within-solvent temperature pairs cancel $\Delta A(a \to a) \equiv 0$ identically, supervising solvent-specific $B$ and $C$ without crystal-lattice offset noise.
 * **Compact Model Weights for Browser Delivery:**
-  * Current V2 checkpoints are 6.9 MB + 4.8 MB (`f32`). With a Siamese solvent encoder and `f16` storage, 3.0 weights drop to **~3–4 MB** total — served as static binary files cached in browser `CacheStorage`/`IndexedDB`, separate from the `.wasm` binary.
+  * Shipped `f16` binary checkpoint (`SM3W`, `198,726` parameters): **`388.2 KiB`** (~30× smaller than Solvmate 2.0's `11.7 MB` checkpoints), paired with a **`~484 KiB`** zero-dependency `.wasm` binary cached in browser `CacheStorage`.
 
 ### B. Solvent Parsing Without Java/OPSIN
 * Replace the 12 MB OPSIN JAR + OpenJDK runtime with an embedded Rust dictionary of ~500–2,000 common organic solvents, IUPAC names, English/German variants, and lab abbreviations (`THF`, `DMSO`, `EtOAc`, `ACN`, `MTBE`, etc., <50 KB compressed), plus a structured parser for mixtures (`EtOH / Water 1:1`), ratios, temperatures (`50C`, `323K`), and direct SMILES fallback.
@@ -98,57 +101,56 @@ Scope strictly to **single small-molecule drawing & editing** using an explicit 
 ## 5. Phased Implementation Plan
 
 ### Phase 0 — Workspace & Tooling Scaffolding
-- [ ] Initialize `sm3/Cargo.toml` workspace and crate skeletons (`solvmate-chem`, `solvmate-nn`, `solvmate-sketcher`, `solvmate-cli`, `solvmate-web`).
-- [ ] Configure `wasm32-unknown-unknown` build target, formatting/linting (`rustfmt`, `clippy`), and automated CI test pipeline.
+- [x] Initialize `sm3/Cargo.toml` workspace and crate skeletons (`solvmate-chem`, `solvmate-nn`, `solvmate-sketcher`, `solvmate-cli`, `solvmate-web`).
+- [x] Configure `wasm32-unknown-unknown` build target, strict formatting/linting (`rustfmt`, `clippy -D warnings`), and reproducible offline builds (`--offline`, 0 external crates).
 
 ### Phase 1 — `solvmate-chem` (De-Risk Prototype #1)
-- [ ] Implement core `Molecule`, `Atom`, `Bond` representation, OpenSMILES parser & canonical writer.
-- [ ] Implement valence/implicit-H calculation, Kekulization, Hückel aromaticity perception, ring perception (sizes 3–8), basic stereochemistry (`@`/`@@`, `/`/`\`), and rule-based H-bond donor/acceptor perception.
+- [x] Implement core `Molecule`, `Atom`, `Bond` representation, OpenSMILES parser & permutation-invariant canonical writer (`@`/`@@`, `/`/`\`, radicals).
+- [x] Implement valence/implicit-H calculation, backtracking Kekulization, Hückel aromaticity perception, ring perception (sizes 3–8), stereochemistry (`@`/`@@`, `/`/`\`), hybridization, and rule-based H-bond donor/acceptor perception.
 - [x] Validate parse & featurization coverage against 100% of `sm3/public_domain_data/BigSolDBv2.2.csv` (Zenodo `22648301`, CC-BY-4.0 — 125,752 records, 1,835 unique molecular SMILES).
-- [ ] Implement the embedded solvent/synonym dictionary + mixture/ratio/temperature parser with strict `Result`-based error reporting and unit tests.
-- [ ] Implement Molfile V2000 parser/writer.
+- [x] Implement the embedded solvent/synonym/mp/bp dictionary + order-independent mixture/ratio/temperature parser with strict `Result`-based error reporting and unit tests.
+- [x] Implement UTF-8-safe Molfile V2000 parser/writer with Kekulized aromatic bond export.
 
 ### Phase 2 — `solvmate-nn` Autograd & MacBook AMX Benchmark (De-Risk Prototype #2)
-- [ ] Implement dense `Tensor` + pure-Rust fallback `matmul` + `#[cfg(target_os = "macos")]` Apple `Accelerate` `cblas_sgemm` FFI.
-- [ ] Implement arena-based reverse-mode autograd (`add`, `sub`, `mul`, `matmul`, `reshape`, `concat`, `relu`/`silu`, `sigmoid`, `tanh`, `scatter_add`, `segment_softmax`, `sum`/`mean`, `layer_norm`).
-- [ ] Write finite-difference numerical gradient checks (`f64`) verifying every primitive op and composite layer.
-- [ ] Implement `GINEConv` / `D-MPNN` + gated attention readout + `AdamW` + packed super-graph batching + `std::thread::scope` multi-threading.
-- [ ] Benchmark epoch runtime on MacBook and confirm target training speed (minutes per full run).
+- [x] Implement dense tensor ops + tiled pure-Rust fallback `matmul` + `#[cfg(target_os = "macos")]` Apple `Accelerate` `cblas_sgemm` FFI.
+- [x] Implement arena-based reverse-mode autograd (`add`, `sub`, `mul`, `scale`, `matmul`, `concat_cols`, `gather`, `scatter_add`, `segment_softmax`, `segment_sum`, `relu`, `silu`, `sigmoid`, `tanh`, `layer_norm`, `mse_loss`, `huber_loss`).
+- [x] Write finite-difference numerical gradient checks verifying every primitive op, `MolEncoder`, and `SolvmateModel::forward_training_batch` across all 3 temperature heads (`Mlp`, `VantHoff`, `Apelblat`).
+- [x] Implement `GINEConv` + gated attention readout + `AdamW` (weight decay on all weight matrices + global grad-norm clipping) + packed super-graph batching.
+- [x] Benchmark epoch runtime on Apple Silicon (`351.4 GFLOPS`, `6.5×` AMX speedup, `~0.50 s/epoch`).
 
 ### Phase 3 — Solubility Models, Training Pipeline & Evaluation
-- [ ] Implement **Siamese antisymmetric pairwise predictor** + **absolute solubility predictor** supporting arbitrary $k$-component mixtures and canonical temperature scaling.
-- [ ] Implement deterministic, reproducible dataset splitting (scaffold / Butina clustering) and training CLI (`solvmate-cli train`, `solvmate-cli eval`).
-- [ ] Address known V2 limitations:
-  * Investigate ranking losses (ListNet / margin ranking) and per-solute weighting to reduce DMSO/DMF prior bias.
-  * Integrate additional public solubility datasets (e.g., BigSolDB, AqSolDB, ionizable/salt data where available).
-  * Train a lightweight deep ensemble (e.g., 5 seeds) for calibrated uncertainty intervals + Tanimoto applicability-domain (OOD) scoring.
-- [ ] Implement least-squares ranker supporting **optional user-provided experimental anchor points** (e.g., 1–2 known measured solubilities to calibrate absolute $\log S$).
-- [ ] Export compact `f16` binary checkpoints and verify numerical parity between native Rust and `wasm32`.
+- [x] Implement **Siamese antisymmetric pairwise predictor** + **absolute / physics-informed thermodynamic heads** (`Mlp`, `VantHoff`, `Apelblat`) supporting arbitrary $k$-component mixtures and canonical Kelvin temperature scaling.
+- [x] Implement deterministic, reproducible **parent-grouped solute-disjoint** dataset splitting (preventing hydrate/salt/enantiomer/tautomer leakage) and training/ablation CLI (`solvmate-cli train`, `eval`, `ablation`, `ablation-temp`).
+- [x] Run reproducible 3-way framing and temperature-law ablations documented in `sm3/experiments/README.md` (Joint multi-task improves cross-solvent Spearman $\rho$ by `+0.113` over pure absolute regression; physics-informed thermodynamic heads improve $\Delta H_\text{sol}$ accuracy and within-solute slope ranking).
+- [x] Implement weighted least-squares ranker supporting **optional user-provided experimental anchor points** (including multi-temperature ridge calibration of $\Delta H_\text{sol}$).
+- [x] Export compact `f16` binary checkpoints (`SM3W`, `388.2 KiB`) with header/dimension/finiteness validation and native/`wasm32` parity.
+- [ ] *Post-3.0 modeling enhancements:* multi-seed ensembles for uncertainty intervals, Tanimoto applicability-domain (OOD) scoring, and additional public datasets (AqSolDB, ionizable/salt screens).
 
 ### Phase 4 — `solvmate-sketcher` (Spec-Driven 2D Editor)
-- [ ] Document the complete set of small-molecule editing behavioral rules (clicks, drags, hovers, templates, fusion, shortcuts, undo/redo, copy/paste).
-- [ ] Implement headless `EditorState` + geometry/snapping/ring-fusion engine + 2D stereo → OpenSMILES export.
-- [ ] Encode all behavioral rules as automated headless `cargo test`s.
-- [ ] Implement thin Canvas2D/SVG renderer in `solvmate-web` and verify visual/pointer parity in browser smoke tests.
-- [ ] Add SMILES → 2D coordinate layout for chains, branches, and fused ring systems.
+- [x] Document the complete small-molecule editing behavioral rules (`SKETCHER_SPEC.md`, `R1`–`R27`).
+- [x] Implement headless `EditorState` + geometry/snapping/ring-fusion engine + 2D stereo wedge/hash → canonical OpenSMILES export.
+- [x] Encode all behavioral rules (`R1`–`R27`) plus roundtrip & fusion regressions as automated headless `cargo test`s.
+- [x] Implement thin Canvas2D renderer in `sm3/web/` and verify visual/pointer parity in browser smoke tests.
+- [x] Add SMILES → 2D coordinate layout for chains, branches, and fused ring systems.
 
 ### Phase 5 — `solvmate-web` & `solvmate-cli` (3.0 Release)
-- [ ] Run WASM model inference inside a **Web Worker** with cached static weight fetching (`CacheStorage`/`IndexedDB`) so the UI never blocks.
-- [ ] Build interactive SVG/Canvas **ranking bar charts** and **temperature solubility curves** with:
-  * Hover tooltips (solvent structure/name, exact $\log S$, uncertainty bar)
-  * Unit switcher (`log S [mol/L]`, `mg/mL`, `g/L`)
-  * Live solvent-parsing preview (showing canonical name, SMILES, ratio, temperature, and inline error badges for typos)
-  * Direct SMILES / Molfile paste alongside the built-in sketcher
+- [x] Run WASM model inference inside a **Web Worker** with cached static weight fetching (`CacheStorage`) and local `.sm3` upload support so the UI never blocks.
+- [x] Build interactive SVG **ranking bar charts** and **temperature solubility curves** with:
+  * Hover tooltips (solvent name, exact $\log S$, concentration, $\Delta H_\text{sol}$, mp/bp & liquid-range warnings)
+  * Unit switcher (`log S [mol/L]`, `mg/mL`, `g/L`) + Linear/Log concentration axis toggle on T-curves
+  * Live solvent-parsing preview badges (mixtures, temperatures, mp/bp liquid-range warnings, inline parse errors)
+  * Collapsible built-in 2D sketcher alongside direct SMILES and Molfile V2000 import/export
+  * Experimental anchor calibration UI + custom solvent preset slots (`localStorage`)
   * CSV and SVG export
-- [ ] Polish `solvmate-cli` (`rank`, `t-curve`, `batch`, `train`, `finetune`) as a single zero-dependency static binary.
+- [x] Ship `solvmate-cli` (`train`, `eval`, `ablation`, `ablation-temp`, `rank`, `t-curve`) as a single zero-dependency static binary.
 
 ---
 
 ## 6. Nice-to-Have & Post-3.0 Enhancements
 
-* **Experimental anchor UI:** Allow chemists to enter 1–2 known experimental solubilities (or melting point $T_m$) in the web UI to anchor the least-squares solver and sharpen absolute predictions.
-* **Physical & green-chemistry overlays:** Annotate solvents with boiling/melting points (shading out T-curve regions outside the liquid range), ICH Q3C residual solvent class, and CHEM21/GSK green solvent scores.
+* **Uncertainty & applicability domain:** 5-seed ensemble predictions with calibrated error bars and Tanimoto nearest-neighbor OOD flags.
+* **Green-chemistry overlays:** Annotate solvents with ICH Q3C residual solvent class and CHEM21/GSK green solvent scores alongside the shipped mp/bp liquid-range checks.
 * **Crystallization advisor:** Automatically highlight top **cooling crystallization** candidates (steep $\Delta S / \Delta T$ within liquid range) and **solvent / anti-solvent** pairs (high-solubility solvent + low-solubility miscible anti-solvent).
-* **Batch screening in the browser:** Drag-and-drop a CSV/SDF of multiple solutes and export a solute × solvent solubility matrix entirely client-side.
+* **Batch screening in the browser & CLI (`solvmate-cli batch`):** Drag-and-drop a CSV/SDF of multiple solutes and export a solute × solvent solubility matrix entirely client-side.
 * **Local fine-tuning (`solvmate-cli finetune`):** Let pharma/academic labs adapt 3.0 weights to proprietary in-house screens locally on a laptop.
 * **Optional Python wheel (`solvmate-py` via PyO3):** Expose the zero-dependency Rust inference engine as `pip install solvmate` for scripting in Jupyter/RDKit workflows without PyTorch, DGL, or Java.

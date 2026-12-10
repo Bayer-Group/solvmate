@@ -166,6 +166,7 @@ const el = {
   btnExportSvg: document.getElementById("btn-export-svg"),
   scaleToggleGroup: document.getElementById("scale-toggle-group"),
   molfileModal: document.getElementById("molfile-modal"),
+  molfileError: document.getElementById("molfile-error"),
   molfileText: document.getElementById("molfile-text"),
   btnModalClose: document.getElementById("btn-modal-close"),
   btnMolfileCopy: document.getElementById("btn-molfile-copy"),
@@ -220,11 +221,13 @@ function resizeCanvas() {
   const rect = el.canvas.getBoundingClientRect();
   if (rect.width < 10 || rect.height < 10) return;
   const dpr = window.devicePixelRatio || 1;
-  const w = Math.max(300, Math.floor(rect.width));
-  const h = Math.max(300, Math.floor(rect.height));
-  if (el.canvas.width !== Math.floor(w * dpr) || el.canvas.height !== Math.floor(h * dpr)) {
-    el.canvas.width = Math.floor(w * dpr);
-    el.canvas.height = Math.floor(h * dpr);
+  const w = Math.max(1, Math.round(rect.width));
+  const h = Math.max(1, Math.round(rect.height));
+  const pw = Math.max(1, Math.round(w * dpr));
+  const ph = Math.max(1, Math.round(h * dpr));
+  if (el.canvas.width !== pw || el.canvas.height !== ph) {
+    el.canvas.width = pw;
+    el.canvas.height = ph;
     if (view.ox === 0 && view.oy === 0) {
       view.ox = w / 2;
       view.oy = h / 2;
@@ -365,17 +368,19 @@ function applySketcherState(jsonStr, { syncSmiles = true, fit = false } = {}) {
   el.propMw.textContent = next.mw > 0 ? `${next.mw.toFixed(2)} g/mol` : "—";
   el.propAtoms.textContent = String(next.heavy_atoms);
   el.propHb.textContent = `${next.hbd} / ${next.hba}`;
-  if (syncSmiles && document.activeElement !== el.smilesInput) {
+  // Preserve user-typed SMILES on load error so typos are not wiped.
+  if (syncSmiles && !next.error && document.activeElement !== el.smilesInput) {
     el.smilesInput.value = next.smiles || "";
   }
   if (next.error) {
     showError(next.error);
   }
-  if (fit) {
+  if (fit && !next.error) {
     fitViewToMolecule();
   } else {
     drawSketcher();
   }
+  return next;
 }
 
 // --- Solvent Parsing Badges & localStorage Presets ---
@@ -547,23 +552,80 @@ function fmtVal(val, unit = activeUnit) {
   return val.toExponential(2);
 }
 
+function syncResultsHeader() {
+  if (activeTab === "ranking") {
+    if (lastRankResult) {
+      const { solute, results, anchors_used, errors, elapsed_ms } = lastRankResult;
+      el.btnExportCsv.disabled = false;
+      el.btnExportSvg.disabled = false;
+      el.resultsMeta.style.display = "flex";
+      el.resultsMeta.innerHTML = `
+        <span><strong>${escapeHtml(solute.formula)}</strong> (MW ${solute.mw.toFixed(2)} g/mol) · ${results.length} solvents${anchors_used ? ` · ${anchors_used} anchor(s)` : ""}</span>
+        <span>Prediction time: <strong>${elapsed_ms.toFixed(1)} ms</strong></span>
+      `;
+      if (errors && errors.length > 0) {
+        showError(`Skipped ${errors.length} invalid entry(s): ${errors.map((e) => `${e.raw} (${e.error})`).join("; ")}`);
+      } else {
+        showError(null);
+      }
+    } else {
+      el.btnExportCsv.disabled = true;
+      el.btnExportSvg.disabled = true;
+      el.resultsMeta.style.display = "none";
+      showError(null);
+    }
+  } else if (lastTCurveResult) {
+    const { solute, temps_c, series, errors, elapsed_ms } = lastTCurveResult;
+    el.btnExportCsv.disabled = false;
+    el.btnExportSvg.disabled = false;
+    el.resultsMeta.style.display = "flex";
+    const rangeLabel =
+      temps_c.length === 1
+        ? `${temps_c[0]}°C`
+        : `${temps_c[0]}°C to ${temps_c[temps_c.length - 1]}°C`;
+    el.resultsMeta.innerHTML = `
+      <span><strong>${escapeHtml(solute.formula)}</strong> · ${series.length} solvent(s) across ${rangeLabel} (dashed = outside liquid range)</span>
+      <span>Prediction time: <strong>${elapsed_ms.toFixed(1)} ms</strong></span>
+    `;
+    if (errors && errors.length > 0) {
+      showError(`Skipped ${errors.length} invalid entry(s): ${errors.map((e) => `${e.raw} (${e.error})`).join("; ")}`);
+    } else {
+      showError(null);
+    }
+  } else {
+    el.btnExportCsv.disabled = true;
+    el.btnExportSvg.disabled = true;
+    el.resultsMeta.style.display = "none";
+    showError(null);
+  }
+}
+
+function positionTooltip(tt, boxRect, clientX, clientY) {
+  tt.style.display = "block";
+  const ttW = tt.offsetWidth || 210;
+  const ttH = tt.offsetHeight || 80;
+  let left = clientX - boxRect.left + 14;
+  if (left + ttW > boxRect.width - 8) {
+    left = clientX - boxRect.left - ttW - 14;
+  }
+  left = Math.max(8, Math.min(boxRect.width - ttW - 8, left));
+  let top = clientY - boxRect.top - 12;
+  if (top + ttH > boxRect.height - 8) {
+    top = boxRect.height - ttH - 8;
+  }
+  top = Math.max(8, top);
+  tt.style.left = `${left}px`;
+  tt.style.top = `${top}px`;
+}
+
 // --- Interactive SVG Ranking Chart ---
 function renderRanking() {
   if (!lastRankResult) return;
-  const { solute, results, anchors_used, errors, elapsed_ms } = lastRankResult;
+  const { results } = lastRankResult;
   el.rankingEmpty.style.display = "none";
   el.rankingResultsGrid.style.display = "grid";
-  el.btnExportCsv.disabled = false;
-  el.btnExportSvg.disabled = false;
-
-  el.resultsMeta.style.display = "flex";
-  el.resultsMeta.innerHTML = `
-    <span><strong>${escapeHtml(solute.formula)}</strong> (MW ${solute.mw.toFixed(2)} g/mol) · ${results.length} solvents${anchors_used ? ` · ${anchors_used} anchor(s)` : ""}</span>
-    <span>Prediction time: <strong>${elapsed_ms.toFixed(1)} ms</strong></span>
-  `;
-
-  if (errors && errors.length > 0) {
-    showError(`Skipped ${errors.length} invalid entry(s): ${errors.map((e) => `${e.raw} (${e.error})`).join("; ")}`);
+  if (activeTab === "ranking") {
+    syncResultsHeader();
   }
 
   const values = results.map((r) => unitValue(r));
@@ -669,11 +731,7 @@ function renderRanking() {
         log S: <b>${Number.isFinite(r.log_s) ? r.log_s.toFixed(3) : "—"}</b> (raw abs ${Number.isFinite(r.abs_log_s) ? r.abs_log_s.toFixed(3) : "—"})<br/>
         Conc: <b>${fmtVal(r.mg_ml, "mgml")} mg/mL</b> (${molStr})${dhInfo}${bpInfo}${ancInfo}${warnInfo}
       `;
-      tt.style.display = "block";
-      const left = Math.min(boxRect.width - 230, Math.max(8, ev.clientX - boxRect.left + 14));
-      const top = Math.max(8, ev.clientY - boxRect.top - 12);
-      tt.style.left = `${left}px`;
-      tt.style.top = `${top}px`;
+      positionTooltip(tt, boxRect, ev.clientX, ev.clientY);
     });
     g.addEventListener("mouseleave", () => {
       el.rankingTooltip.style.display = "none";
@@ -709,17 +767,12 @@ function renderRanking() {
 // --- Interactive SVG Temperature Curve ---
 function renderTCurve() {
   if (!lastTCurveResult) return;
-  const { solute, temps_c, series, elapsed_ms } = lastTCurveResult;
+  const { temps_c, series } = lastTCurveResult;
   el.tcurveEmpty.style.display = "none";
   el.tcurveChartWrap.style.display = "block";
-  el.btnExportCsv.disabled = false;
-  el.btnExportSvg.disabled = false;
-
-  el.resultsMeta.style.display = "flex";
-  el.resultsMeta.innerHTML = `
-    <span><strong>${escapeHtml(solute.formula)}</strong> · ${series.length} solvent(s) across ${temps_c[0]}°C to ${temps_c[temps_c.length - 1]}°C (dashed = outside liquid range)</span>
-    <span>Prediction time: <strong>${elapsed_ms.toFixed(1)} ms</strong></span>
-  `;
+  if (activeTab === "tcurve") {
+    syncResultsHeader();
+  }
 
   const visibleSeries = series
     .map((s, idx) => ({ s, idx, color: SERIES_PALETTE[idx % SERIES_PALETTE.length] }))
@@ -755,7 +808,8 @@ function renderTCurve() {
   }
 
   const minT = temps_c[0];
-  const maxT = Math.max(minT + 1, temps_c[temps_c.length - 1]);
+  const maxT = temps_c[temps_c.length - 1];
+  const singleTemp = temps_c.length <= 1 || maxT === minT;
 
   const width = 920;
   const height = 350;
@@ -766,7 +820,8 @@ function renderTCurve() {
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
 
-  const xOf = (t) => padL + ((t - minT) / (maxT - minT)) * plotW;
+  const xOf = (t) =>
+    singleTemp ? padL + plotW / 2 : padL + ((t - minT) / (maxT - minT)) * plotW;
   const yOf = (v) => padT + ((maxY - v) / (maxY - minY)) * plotH;
 
   let svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">`;
@@ -785,12 +840,15 @@ function renderTCurve() {
     svg += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="#64748b">${escapeHtml(lbl)}</text>`;
   }
 
-  // Vertical grid
-  for (const t of temps_c) {
+  // Vertical grid (thin labels to <= 12 ticks so dense sweeps stay legible)
+  const labelStep = temps_c.length > 12 ? Math.ceil((temps_c.length - 1) / 11) : 1;
+  temps_c.forEach((t, idx) => {
     const x = xOf(t);
     svg += `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${height - padB}" stroke="#f1f5f9" stroke-width="1"/>`;
-    svg += `<text x="${x.toFixed(1)}" y="${height - padB + 16}" text-anchor="middle" font-size="10.5" fill="#64748b">${t}°C</text>`;
-  }
+    if (idx % labelStep === 0 || idx === temps_c.length - 1) {
+      svg += `<text x="${x.toFixed(1)}" y="${height - padB + 16}" text-anchor="middle" font-size="10.5" fill="#64748b">${t}°C</text>`;
+    }
+  });
 
   // Axis labels
   const yAxisTitle = !isConc
@@ -838,9 +896,7 @@ function renderTCurve() {
         Conc: <b>${fmtVal(Number(dot.dataset.mgml), "mgml")} mg/mL</b>${dhLine}
         ${liq ? "" : `<br/><span style="color:#fcd34d">⚠ Outside liquid range (mp/bp)</span>`}
       `;
-      tt.style.display = "block";
-      tt.style.left = `${Math.min(boxRect.width - 210, Math.max(8, ev.clientX - boxRect.left + 12))}px`;
-      tt.style.top = `${Math.max(8, ev.clientY - boxRect.top - 14)}px`;
+      positionTooltip(tt, boxRect, ev.clientX, ev.clientY);
     });
     dot.addEventListener("mouseleave", () => {
       el.tcurveTooltip.style.display = "none";
@@ -885,6 +941,7 @@ function switchTab(tab) {
   el.panelRanking.style.display = isRank ? "block" : "none";
   el.panelTCurve.style.display = isRank ? "none" : "block";
   updateScaleToggleVisibility();
+  syncResultsHeader();
 }
 
 function downloadBlob(filename, content, mime) {
@@ -966,8 +1023,13 @@ function wireEvents() {
   // Canvas pointer events
   el.canvas.addEventListener("pointerdown", (ev) => {
     if (!wasm) return;
+    if (ev.button !== 0 && ev.button !== 1) return;
     el.canvas.focus();
-    el.canvas.setPointerCapture(ev.pointerId);
+    try {
+      el.canvas.setPointerCapture(ev.pointerId);
+    } catch {
+      // Ignore synthetic events without an active pointer
+    }
     if (ev.button === 1 || (ev.button === 0 && ev.altKey)) {
       view.panning = true;
       view.panStartX = ev.clientX;
@@ -977,7 +1039,6 @@ function wireEvents() {
       el.canvas.style.cursor = "grabbing";
       return;
     }
-    if (ev.button !== 0) return;
     const p = screenToWorld(ev.clientX, ev.clientY);
     wasm.sketcher_pointer_down(p.x, p.y, ev.shiftKey ? 1 : 0);
     applySketcherState(readWasmOutput());
@@ -996,16 +1057,38 @@ function wireEvents() {
     applySketcherState(readWasmOutput(), { syncSmiles: false });
   });
 
-  el.canvas.addEventListener("pointerup", (ev) => {
+  const endPointerInteraction = (ev, { cancelled = false } = {}) => {
     if (!wasm) return;
+    if (ev?.pointerId != null && el.canvas.hasPointerCapture?.(ev.pointerId)) {
+      try {
+        el.canvas.releasePointerCapture(ev.pointerId);
+      } catch {
+        // Ignore
+      }
+    }
     if (view.panning) {
       view.panning = false;
       el.canvas.style.cursor = "crosshair";
       return;
     }
+    if (!cancelled && ev && ev.button !== 0) return;
+    if (cancelled) {
+      wasm.sketcher_key_down(3, 0, 0); // Escape cancels active drag/selection cleanly
+      applySketcherState(readWasmOutput(), { syncSmiles: false });
+      return;
+    }
     const p = screenToWorld(ev.clientX, ev.clientY);
     wasm.sketcher_pointer_up(p.x, p.y);
     applySketcherState(readWasmOutput());
+  };
+
+  el.canvas.addEventListener("pointerup", (ev) => endPointerInteraction(ev));
+  el.canvas.addEventListener("pointercancel", (ev) => endPointerInteraction(ev, { cancelled: true }));
+  el.canvas.addEventListener("lostpointercapture", () => {
+    if (view.panning) {
+      view.panning = false;
+      el.canvas.style.cursor = "crosshair";
+    }
   });
 
   el.canvas.addEventListener("pointerleave", () => {
@@ -1035,7 +1118,13 @@ function wireEvents() {
 
   // Keyboard shortcuts when canvas is focused
   el.canvas.addEventListener("keydown", (ev) => {
-    if (!wasm) return;
+    if (!wasm || ev.altKey) return;
+    const ctrl = ev.ctrlKey || ev.metaKey;
+    if (ctrl) {
+      // Only intercept Undo/Redo; let browser shortcuts (Cmd/Ctrl+R, L, F, C, V, W, T) pass through.
+      const lower = ev.key.toLowerCase();
+      if (lower !== "z" && lower !== "y") return;
+    }
     let code = 0;
     if (ev.key === "Delete") code = 1;
     else if (ev.key === "Backspace") code = 2;
@@ -1043,7 +1132,6 @@ function wireEvents() {
     else if (ev.key.length === 1) code = ev.key.codePointAt(0);
     if (code === 0) return;
 
-    const ctrl = ev.ctrlKey || ev.metaKey;
     ev.preventDefault();
     wasm.sketcher_key_down(code, ctrl ? 1 : 0, ev.shiftKey ? 1 : 0);
     applySketcherState(readWasmOutput());
@@ -1122,26 +1210,54 @@ function wireEvents() {
   });
 
   // Molfile V2000 modal
+  const setMolfileError = (msg) => {
+    if (!msg) {
+      el.molfileError.style.display = "none";
+      el.molfileError.textContent = "";
+    } else {
+      el.molfileError.style.display = "block";
+      el.molfileError.textContent = msg;
+    }
+  };
+  const closeMolfileModal = () => {
+    el.molfileModal.classList.remove("open");
+    setMolfileError(null);
+  };
   el.btnMolfile.addEventListener("click", () => {
     if (!wasm) return;
+    setMolfileError(null);
     wasm.sketcher_export_molfile();
     el.molfileText.value = readWasmOutput();
     el.molfileModal.classList.add("open");
+    el.molfileText.focus();
   });
-  el.btnModalClose.addEventListener("click", () => el.molfileModal.classList.remove("open"));
+  el.btnModalClose.addEventListener("click", closeMolfileModal);
   el.molfileModal.addEventListener("click", (ev) => {
-    if (ev.target === el.molfileModal) el.molfileModal.classList.remove("open");
+    if (ev.target === el.molfileModal) closeMolfileModal();
+  });
+  window.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && el.molfileModal.classList.contains("open")) {
+      closeMolfileModal();
+    }
   });
   el.btnMolfileCopy.addEventListener("click", () => {
     if (navigator.clipboard) {
       navigator.clipboard.writeText(el.molfileText.value).catch(() => {});
+      el.btnMolfileCopy.textContent = "Copied ✓";
+      setTimeout(() => (el.btnMolfileCopy.textContent = "Copy V2000"), 1000);
     }
   });
   el.btnMolfileLoad.addEventListener("click", () => {
     if (!wasm) return;
+    setMolfileError(null);
     const out = callWithUtf8(el.molfileText.value, (p, l) => wasm.sketcher_load_molfile(p, l));
+    const parsed = JSON.parse(out);
+    if (parsed.error) {
+      setMolfileError(parsed.error);
+      return;
+    }
     applySketcherState(out, { syncSmiles: true, fit: true });
-    el.molfileModal.classList.remove("open");
+    closeMolfileModal();
   });
 
   // Solvent presets & custom slots
@@ -1209,6 +1325,9 @@ function wireEvents() {
       }
     } catch (err) {
       setStatus("err", err.message);
+    } finally {
+      // Allow re-selecting an updated checkpoint with the same filename
+      el.modelFileInput.value = "";
     }
   });
 }

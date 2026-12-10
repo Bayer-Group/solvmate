@@ -1,7 +1,7 @@
 // Solvmate 3.0 Web Worker — runs zero-dependency WASM GNN inference off the UI thread.
 // Caches model weights in browser CacheStorage when available.
 
-const CACHE_NAME = "solvmate3-weights-v2";
+const CACHE_NAME = "solvmate3-weights-v3";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8");
 
