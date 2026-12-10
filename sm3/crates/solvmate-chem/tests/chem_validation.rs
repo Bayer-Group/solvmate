@@ -353,3 +353,32 @@ fn molfile_v2000_roundtrip_preserves_coords_and_charges() {
     assert_eq!(to_canonical_smiles(&parsed), to_canonical_smiles(&mol));
     assert_eq!(parsed.atoms[2].coords_2d, Some([2.0, 1.5]));
 }
+
+#[test]
+fn molfile_v2000_handles_utf8_v3000_nan_and_trimmed_lines_without_panicking() {
+    // Non-ASCII UTF-8 BOM on counts line and multi-byte chars inside atom columns must return Err, never panic.
+    let utf8_counts = "title\n  prog\n\n\u{feff}  1  0  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0\nM  END\n";
+    assert!(parse_molfile_v2000(utf8_counts).is_err());
+
+    let utf8_atom = "title\n  prog\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 äöü\nM  END\n";
+    assert!(parse_molfile_v2000(utf8_atom).is_err());
+
+    // V3000 must be rejected instead of silently returning an empty molecule.
+    let v3000 = "title\n  prog\n\n  0  0  0  0  0  0  0  0  0  0999 V3000\nM  END\n";
+    assert!(parse_molfile_v2000(v3000).is_err());
+
+    // Non-finite coordinates must be rejected.
+    let nan_coords = "title\n  prog\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n       NaN    0.0000    0.0000 C  \nM  END\n";
+    assert!(parse_molfile_v2000(nan_coords).is_err());
+
+    // Trimmed 32-char atom line (trailing spaces stripped after "C") should parse cleanly.
+    let trimmed = "title\n  prog\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C\nM  END\n";
+    let parsed = parse_molfile_v2000(trimmed).expect("trimmed atom line");
+    assert_eq!(parsed.num_atoms(), 1);
+    assert_eq!(to_canonical_smiles(&parsed), "C");
+
+    // Newlines in writer title must be sanitized so header line count stays intact.
+    let mol = parse_smiles("CCO").expect("ethanol");
+    let written = to_molfile_v2000(&mol, "line1\nline2");
+    assert!(parse_molfile_v2000(&written).is_ok());
+}

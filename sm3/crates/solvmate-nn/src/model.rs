@@ -111,6 +111,41 @@ pub struct ModelConfig {
     pub temp_head: TempHead,
 }
 
+impl ModelConfig {
+    /// Computes the exact expected scalar parameter count without allocating any tensors.
+    #[must_use]
+    pub fn expected_num_params(&self) -> Option<usize> {
+        let d = self.hidden_dim;
+        let l = self.num_layers;
+        let lin = |in_d: usize, out_d: usize| in_d.checked_mul(out_d)?.checked_add(out_d);
+        let ln = d.checked_mul(2)?;
+
+        // MolEncoder: node_in + in_norm + L * (edge_lin + mlp1 + mlp2 + norm) + readout(gate + val)
+        let gine_layer = lin(self.edge_dim, d)?
+            .checked_add(lin(d, d)?)?
+            .checked_add(lin(d, d)?)?
+            .checked_add(ln)?;
+        let encoder = lin(self.node_dim, d)?
+            .checked_add(ln)?
+            .checked_add(l.checked_mul(gine_layer)?)?
+            .checked_add(lin(d, 1)?)?
+            .checked_add(lin(d, d)?)?;
+
+        let (abs_in, abs_out, pair_in) = match self.temp_head {
+            TempHead::Mlp => (d.checked_mul(2)?.checked_add(2)?, 1, d.checked_mul(3)?.checked_add(4)?),
+            TempHead::VantHoff => (d.checked_mul(2)?, 2, d.checked_mul(3)?),
+            TempHead::Apelblat => (d.checked_mul(2)?, 3, d.checked_mul(3)?),
+        };
+
+        encoder
+            .checked_mul(2)?
+            .checked_add(lin(abs_in, d)?)?
+            .checked_add(lin(d, abs_out)?)?
+            .checked_add(lin(pair_in, d)?)?
+            .checked_add(lin(d, 1)?)
+    }
+}
+
 impl Default for ModelConfig {
     fn default() -> Self {
         Self {
@@ -209,8 +244,12 @@ impl SolvmateModel {
         let pair_fc2 = Linear::new(d, 1, rng);
         Self {
             config,
-            y_mean,
-            y_std: if y_std.abs() < 1e-6 { 1.0 } else { y_std },
+            y_mean: if y_mean.is_finite() { y_mean } else { 0.0 },
+            y_std: if !y_std.is_finite() || y_std <= 1e-6 {
+                1.0
+            } else {
+                y_std
+            },
             solute_encoder,
             solvent_encoder,
             abs_fc1,
@@ -299,27 +338,62 @@ impl SolvmateModel {
         let temp_head = TempHead::from_u8(hdr.temp_head).ok_or_else(|| CheckpointError {
             message: format!("unknown temperature head tag {}", hdr.temp_head),
         })?;
-        let config = ModelConfig {
-            node_dim: hdr.node_dim as usize,
-            edge_dim: hdr.edge_dim as usize,
-            hidden_dim: hdr.hidden_dim as usize,
-            num_layers: hdr.num_layers as usize,
-            temp_head,
-        };
-        let mut rng = Rng::new(0);
-        let mut model = Self::new(config, hdr.y_mean, hdr.y_std, &mut rng);
-        if model.num_params() != weights.len() {
+        let node_dim = hdr.node_dim as usize;
+        let edge_dim = hdr.edge_dim as usize;
+        let hidden_dim = hdr.hidden_dim as usize;
+        let num_layers = hdr.num_layers as usize;
+
+        if node_dim != NODE_FEAT_DIM || edge_dim != EDGE_FEAT_DIM {
             return Err(CheckpointError {
                 message: format!(
-                    "checkpoint has {} weights, expected {} for hidden_dim={}, layers={}, temp_head={}",
+                    "incompatible feature dims ({node_dim}, {edge_dim}); expected ({NODE_FEAT_DIM}, {EDGE_FEAT_DIM})"
+                ),
+            });
+        }
+        if hidden_dim == 0 || hidden_dim > 2048 || num_layers == 0 || num_layers > 16 {
+            return Err(CheckpointError {
+                message: format!(
+                    "unsupported model dimensions hidden_dim={hidden_dim}, num_layers={num_layers}"
+                ),
+            });
+        }
+        if !hdr.y_mean.is_finite() || !hdr.y_std.is_finite() || hdr.y_std <= 1e-6 {
+            return Err(CheckpointError {
+                message: format!(
+                    "invalid target normalization y_mean={}, y_std={}",
+                    hdr.y_mean, hdr.y_std
+                ),
+            });
+        }
+
+        let config = ModelConfig {
+            node_dim,
+            edge_dim,
+            hidden_dim,
+            num_layers,
+            temp_head,
+        };
+        let expected = config.expected_num_params().ok_or_else(|| CheckpointError {
+            message: "model parameter count overflow".to_string(),
+        })?;
+        if expected != weights.len() {
+            return Err(CheckpointError {
+                message: format!(
+                    "checkpoint has {} weights, expected {expected} for hidden_dim={hidden_dim}, layers={num_layers}, temp_head={}",
                     weights.len(),
-                    model.num_params(),
-                    config.hidden_dim,
-                    config.num_layers,
                     config.temp_head.as_str()
                 ),
             });
         }
+        if !weights.iter().all(|w| w.is_finite()) {
+            return Err(CheckpointError {
+                message: "checkpoint contains non-finite (NaN/Inf) weights".to_string(),
+            });
+        }
+
+        let mut rng = Rng::new(0);
+        let mut model = Self::new(config, hdr.y_mean, hdr.y_std, &mut rng);
+        debug_assert_eq!(model.num_params(), weights.len());
         let mut off = 0_usize;
         for p in model.params_mut() {
             let n = p.len();
@@ -1032,5 +1106,52 @@ mod tests {
                 assert!(curves[0].dh_sol_kj.is_some());
             }
         }
+    }
+
+    #[test]
+    fn from_checkpoint_bytes_rejects_malicious_headers_and_nan_weights() {
+        // Huge hidden_dim with 0 weights must fail validation BEFORE allocating tensors.
+        let oom_hdr = CheckpointHeader {
+            hidden_dim: 100_000,
+            num_layers: 100,
+            node_dim: u32::try_from(NODE_FEAT_DIM).unwrap_or(0),
+            edge_dim: u32::try_from(EDGE_FEAT_DIM).unwrap_or(0),
+            y_mean: 0.0,
+            y_std: 1.0,
+            dtype: WeightDtype::F16,
+            temp_head: TempHead::Apelblat as u8,
+            num_params: 0,
+        };
+        let oom_bytes = encode_checkpoint(&oom_hdr, &[]);
+        assert!(SolvmateModel::from_checkpoint_bytes(&oom_bytes).is_err());
+
+        // Incompatible node_dim must fail cleanly.
+        let bad_dim_hdr = CheckpointHeader {
+            hidden_dim: 8,
+            num_layers: 1,
+            node_dim: 12,
+            edge_dim: u32::try_from(EDGE_FEAT_DIM).unwrap_or(0),
+            y_mean: 0.0,
+            y_std: 1.0,
+            dtype: WeightDtype::F32,
+            temp_head: TempHead::Apelblat as u8,
+            num_params: 0,
+        };
+        assert!(
+            SolvmateModel::from_checkpoint_bytes(&encode_checkpoint(&bad_dim_hdr, &[])).is_err()
+        );
+
+        // Non-finite weights must fail cleanly.
+        let cfg = ModelConfig {
+            hidden_dim: 8,
+            num_layers: 1,
+            temp_head: TempHead::Apelblat,
+            ..ModelConfig::default()
+        };
+        let mut rng = Rng::new(1);
+        let mut model = SolvmateModel::new(cfg, 0.0, 1.0, &mut rng);
+        model.abs_fc2.bias.data[0] = f32::NAN;
+        let nan_bytes = model.to_checkpoint_bytes(WeightDtype::F32);
+        assert!(SolvmateModel::from_checkpoint_bytes(&nan_bytes).is_err());
     }
 }

@@ -6,17 +6,21 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8");
 
 let exportsObj = null;
+let manualModelLoaded = false;
 
 function readOutput() {
-  const ptr = exportsObj.solvmate_output_ptr();
-  const len = exportsObj.solvmate_output_len();
+  const ptr = exportsObj.solvmate_output_ptr() >>> 0;
+  const len = exportsObj.solvmate_output_len() >>> 0;
   const bytes = new Uint8Array(exportsObj.memory.buffer, ptr, len);
   return decoder.decode(bytes);
 }
 
 function withBytes(bytes, fn) {
   const len = bytes.byteLength;
-  const ptr = len > 0 ? exportsObj.solvmate_alloc(len) : 0;
+  const ptr = len > 0 ? exportsObj.solvmate_alloc(len) >>> 0 : 0;
+  if (len > 0 && ptr === 0) {
+    throw new Error(`WASM allocation failed (${len} bytes)`);
+  }
   try {
     if (len > 0) {
       new Uint8Array(exportsObj.memory.buffer, ptr, len).set(bytes);
@@ -34,26 +38,24 @@ function withUtf8(str, fn) {
 }
 
 async function fetchWithCache(url) {
+  let cache = null;
   if (typeof caches !== "undefined") {
     try {
-      const cache = await caches.open(CACHE_NAME);
+      cache = await caches.open(CACHE_NAME);
       const hit = await cache.match(url);
       if (hit && hit.ok) {
         return new Uint8Array(await hit.arrayBuffer());
       }
-      const resp = await fetch(url);
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status} loading ${url}`);
-      }
-      cache.put(url, resp.clone()).catch(() => {});
-      return new Uint8Array(await resp.arrayBuffer());
     } catch {
-      // Fall through to plain fetch (e.g. opaque origin / private browsing).
+      cache = null;
     }
   }
   const resp = await fetch(url);
   if (!resp.ok) {
     throw new Error(`HTTP ${resp.status} loading ${url}`);
+  }
+  if (cache) {
+    cache.put(url, resp.clone()).catch(() => {});
   }
   return new Uint8Array(await resp.arrayBuffer());
 }
@@ -67,8 +69,8 @@ async function initWasm(wasmUrl, modelUrl) {
   const { instance } = await WebAssembly.instantiate(buf, {});
   exportsObj = instance.exports;
 
-  const vPtr = exportsObj.solvmate_version_ptr();
-  const vLen = exportsObj.solvmate_version_len();
+  const vPtr = exportsObj.solvmate_version_ptr() >>> 0;
+  const vLen = exportsObj.solvmate_version_len() >>> 0;
   const version = decoder.decode(new Uint8Array(exportsObj.memory.buffer, vPtr, vLen));
 
   let modelInfo = null;
@@ -76,18 +78,21 @@ async function initWasm(wasmUrl, modelUrl) {
   if (modelUrl) {
     try {
       const weights = await fetchWithCache(modelUrl);
-      const parsed = loadModelBytes(weights);
-      if (parsed.ok) {
-        modelInfo = parsed;
-      } else {
-        modelError = parsed.error;
+      // Do not clobber a custom .sm3 model already uploaded by the user during boot.
+      if (!manualModelLoaded) {
+        const parsed = loadModelBytes(weights);
+        if (parsed.ok) {
+          modelInfo = parsed;
+        } else {
+          modelError = parsed.error;
+        }
       }
     } catch (err) {
       modelError = err.message;
     }
   }
 
-  return { version, modelInfo, modelError };
+  return { version, modelInfo, modelError, superseded: manualModelLoaded };
 }
 
 function loadModelBytes(uint8) {
@@ -136,6 +141,9 @@ self.onmessage = async (ev) => {
     } else if (type === "loadModelBytes") {
       if (!exportsObj) throw new Error("WASM not initialized");
       const data = loadModelBytes(new Uint8Array(payload.buffer));
+      if (data.ok) {
+        manualModelLoaded = true;
+      }
       self.postMessage({ id, ok: true, data });
     } else if (type === "rank") {
       if (!exportsObj) throw new Error("WASM not initialized");

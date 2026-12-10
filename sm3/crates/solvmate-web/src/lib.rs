@@ -38,10 +38,10 @@ fn with_state<R>(f: impl FnOnce(&mut EngineCell) -> R) -> R {
 
 #[allow(unsafe_code)]
 unsafe fn slice_from_raw<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
-    if ptr.is_null() || len == 0 {
+    if ptr.is_null() || len == 0 || len > usize::try_from(isize::MAX).unwrap_or(0) {
         return &[];
     }
-    // SAFETY: Caller passes a valid pointer & length allocated via `solvmate_alloc`.
+    // SAFETY: Caller passes a valid pointer & length (`<= isize::MAX`) allocated via `solvmate_alloc`.
     unsafe { std::slice::from_raw_parts(ptr, len) }
 }
 
@@ -434,5 +434,37 @@ mod tests {
         assert!(tcurve_res.contains("\"ok\":true"), "got {tcurve_res}");
         assert!(tcurve_res.contains("\"temps_c\":[0,20,40,60]"), "got {tcurve_res}");
         assert!(tcurve_res.contains("\"in_liquid_range\":true"), "got {tcurve_res}");
+
+        // Documented `M` molarity anchor works; extreme anchor (`400`) is cleanly rejected in errors.
+        let molar_res = eng.rank_json(
+            "Cn1cnc2c1c(=O)n(C)c(=O)n2C",
+            "Ethanol\nWater\n",
+            "Ethanol = 0.05 M\nWater = 400\n",
+        );
+        assert!(molar_res.contains("\"anchors_used\":1"), "got {molar_res}");
+        assert!(molar_res.contains("out of physical bounds"), "got {molar_res}");
+
+        // Temperature bounds & overflow safety
+        let sub_abs_zero = eng.t_curve_json("CCO", "Water\n", "", -300, 20, 10);
+        assert!(sub_abs_zero.contains("\"ok\":false"), "got {sub_abs_zero}");
+        let near_max = eng.t_curve_json("CCO", "Water\n", "", i32::MAX - 5, i32::MAX, 10);
+        assert!(near_max.contains("\"ok\":true"), "got {near_max}");
+    }
+
+    #[test]
+    fn json_push_f64_preserves_small_values_and_ignores_prior_dots() {
+        let mut buf = String::from("{\"prev\":1.5,\"small\":");
+        json::push_f64(&mut buf, 1.23e-8);
+        buf.push_str(",\"int\":");
+        json::push_f64(&mut buf, 100.0);
+        buf.push_str(",\"negzero\":");
+        json::push_f64(&mut buf, -0.0);
+        buf.push_str(",\"nan\":");
+        json::push_f64(&mut buf, f64::NAN);
+        buf.push('}');
+        assert_eq!(
+            buf,
+            "{\"prev\":1.5,\"small\":1.230000e-8,\"int\":100,\"negzero\":0,\"nan\":null}"
+        );
     }
 }

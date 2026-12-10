@@ -22,20 +22,37 @@ pub(crate) fn push_str(out: &mut String, s: &str) {
 }
 
 /// Writes an `f64` as a JSON number, or `null` if non-finite.
+///
+/// Preserves precision for very small (`|v| < 1e-4`) and very large (`|v| >= 1e9`)
+/// finite numbers using valid JSON scientific notation, normalizes `-0.0` to `0`,
+/// and trims trailing decimal zeros only within the newly written slice.
 pub(crate) fn push_f64(out: &mut String, v: f64) {
-    if v.is_finite() {
-        // Trim noisy trailing precision while preserving exact rendering/scientific values.
-        let _ = write!(out, "{v:.6}");
-        if out.contains('.') {
-            while out.ends_with('0') {
-                out.pop();
-            }
-            if out.ends_with('.') {
-                out.pop();
-            }
-        }
-    } else {
+    if !v.is_finite() {
         out.push_str("null");
+        return;
+    }
+    if v == 0.0 {
+        out.push('0');
+        return;
+    }
+    let abs = v.abs();
+    if !(1e-4..1e9).contains(&abs) {
+        let _ = write!(out, "{v:.6e}");
+        return;
+    }
+    let start = out.len();
+    let _ = write!(out, "{v:.6}");
+    if out[start..].contains('.') {
+        while out.ends_with('0') {
+            out.pop();
+        }
+        if out.ends_with('.') {
+            out.pop();
+        }
+    }
+    if &out[start..] == "-0" {
+        out.truncate(start);
+        out.push('0');
     }
 }
 

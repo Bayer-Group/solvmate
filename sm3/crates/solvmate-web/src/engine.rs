@@ -408,6 +408,9 @@ impl WebEngine {
         if t_step_c <= 0 {
             return error_json("Temperature step must be > 0 °C.");
         }
+        if t_start_c <= -273 {
+            return error_json("Start temperature must be above absolute zero (> -273 °C).");
+        }
         if t_end_c < t_start_c {
             return error_json("End temperature must be >= start temperature.");
         }
@@ -433,7 +436,10 @@ impl WebEngine {
         let mut tc = t_start_c;
         while tc <= t_end_c && temps_c.len() < 40 {
             temps_c.push(tc);
-            tc += t_step_c;
+            let Some(next_tc) = tc.checked_add(t_step_c) else {
+                break;
+            };
+            tc = next_tc;
         }
         if temps_c.is_empty() {
             return error_json("Temperature range produced no evaluation points.");
@@ -903,7 +909,8 @@ fn parse_anchor_lines(
 }
 
 fn parse_anchor_value(raw: &str, mw: f64) -> Result<f64, String> {
-    let lower = raw.to_ascii_lowercase();
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
     let (num_str, unit) = if let Some(s) = lower.strip_suffix("mg/ml") {
         (s.trim(), "mg/ml")
     } else if let Some(s) = lower.strip_suffix("g/l") {
@@ -914,6 +921,8 @@ fn parse_anchor_value(raw: &str, mw: f64) -> Result<f64, String> {
         (s.trim(), "logs")
     } else if let Some(s) = lower.strip_suffix("log s") {
         (s.trim(), "logs")
+    } else if let Some(s) = trimmed.strip_suffix('M') {
+        (s.trim(), "mol/l")
     } else {
         (lower.as_str(), "logs")
     };
@@ -925,21 +934,27 @@ fn parse_anchor_value(raw: &str, mw: f64) -> Result<f64, String> {
         return Err(format!("Non-finite anchor value '{raw}'"));
     }
 
-    match unit {
+    let log_s = match unit {
         "mg/ml" | "g/l" => {
             if val <= 0.0 || mw <= 0.0 {
                 return Err("Concentration anchor must be > 0".to_string());
             }
-            Ok((val / mw).log10())
+            (val / mw).log10()
         }
         "mol/l" => {
             if val <= 0.0 {
                 return Err("Molarity anchor must be > 0".to_string());
             }
-            Ok(val.log10())
+            val.log10()
         }
-        _ => Ok(val),
+        _ => val,
+    };
+    if !log_s.is_finite() || !(-30.0..=30.0).contains(&log_s) {
+        return Err(format!(
+            "Anchor log S ({log_s:.2}) is out of physical bounds [-30, 30]"
+        ));
     }
+    Ok(log_s)
 }
 
 fn push_errors_json(out: &mut String, errors: &[LineError]) {

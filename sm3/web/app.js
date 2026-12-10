@@ -176,15 +176,18 @@ const ctx = el.canvas.getContext("2d");
 
 // --- WASM helpers (main thread) ---
 function readWasmOutput() {
-  const ptr = wasm.solvmate_output_ptr();
-  const len = wasm.solvmate_output_len();
+  const ptr = wasm.solvmate_output_ptr() >>> 0;
+  const len = wasm.solvmate_output_len() >>> 0;
   return decoder.decode(new Uint8Array(wasm.memory.buffer, ptr, len));
 }
 
 function callWithUtf8(str, fn) {
   const bytes = encoder.encode(str || "");
   const len = bytes.byteLength;
-  const ptr = len > 0 ? wasm.solvmate_alloc(len) : 0;
+  const ptr = len > 0 ? wasm.solvmate_alloc(len) >>> 0 : 0;
+  if (len > 0 && ptr === 0) {
+    throw new Error(`WASM allocation failed (${len} bytes)`);
+  }
   try {
     if (len > 0) {
       new Uint8Array(wasm.memory.buffer, ptr, len).set(bytes);
@@ -565,7 +568,10 @@ function renderRanking() {
 
   const values = results.map((r) => unitValue(r));
   const useLogAxis = activeUnit !== "logs";
-  const plotVals = values.map((v) => (useLogAxis ? Math.log10(Math.max(1e-6, v)) : v));
+  const plotVals = values.map((v) => {
+    if (!Number.isFinite(v)) return useLogAxis ? -6 : -4;
+    return useLogAxis ? Math.log10(Math.max(1e-6, v)) : v;
+  });
   const minV = Math.min(...plotVals, useLogAxis ? -2 : -4);
   const maxV = Math.max(...plotVals, useLogAxis ? 2 : 0.5);
   const span = Math.max(0.5, maxV - minV);
@@ -657,10 +663,11 @@ function renderRanking() {
       const ancInfo = r.anchored
         ? `<br/><span style="color:#86efac">★ Anchored experimental measurement</span>`
         : "";
+      const molStr = Number.isFinite(r.mol_l) ? `${r.mol_l.toExponential(2)} mol/L` : "—";
       tt.innerHTML = `
         <strong>#${r.rank} ${escapeHtml(r.raw)}</strong> (${r.temp_c.toFixed(1)} °C)<br/>
-        log S: <b>${r.log_s.toFixed(3)}</b> (raw abs ${r.abs_log_s.toFixed(3)})<br/>
-        Conc: <b>${fmtVal(r.mg_ml, "mgml")} mg/mL</b> (${r.mol_l.toExponential(2)} mol/L)${dhInfo}${bpInfo}${ancInfo}${warnInfo}
+        log S: <b>${Number.isFinite(r.log_s) ? r.log_s.toFixed(3) : "—"}</b> (raw abs ${Number.isFinite(r.abs_log_s) ? r.abs_log_s.toFixed(3) : "—"})<br/>
+        Conc: <b>${fmtVal(r.mg_ml, "mgml")} mg/mL</b> (${molStr})${dhInfo}${bpInfo}${ancInfo}${warnInfo}
       `;
       tt.style.display = "block";
       const left = Math.min(boxRect.width - 230, Math.max(8, ev.clientX - boxRect.left + 14));
@@ -892,13 +899,19 @@ function downloadBlob(filename, content, mime) {
   URL.revokeObjectURL(url);
 }
 
+function csvNum(val, fixed = 4) {
+  if (!Number.isFinite(val)) return "";
+  if (val !== 0 && Math.abs(val) < 1e-4) return val.toExponential(4);
+  return val.toFixed(fixed);
+}
+
 function exportCsv() {
   if (activeTab === "ranking" && lastRankResult) {
     const header = "rank,solvent,temp_c,log_s,abs_log_s,mg_ml,mol_l,dh_sol_kj_mol,anchored,liquid_warning\n";
     const rows = lastRankResult.results
       .map(
         (r) =>
-          `${r.rank},"${r.raw.replace(/"/g, '""')}",${r.temp_c.toFixed(1)},${r.log_s.toFixed(4)},${r.abs_log_s.toFixed(4)},${r.mg_ml.toFixed(4)},${r.mol_l.toExponential(4)},${r.dh_sol_kj != null ? r.dh_sol_kj.toFixed(2) : ""},${r.anchored},"${(r.liquid_warning || "").replace(/"/g, '""')}"`
+          `${r.rank},"${r.raw.replace(/"/g, '""')}",${csvNum(r.temp_c, 1)},${csvNum(r.log_s, 4)},${csvNum(r.abs_log_s, 4)},${csvNum(r.mg_ml, 4)},${Number.isFinite(r.mol_l) ? r.mol_l.toExponential(4) : ""},${Number.isFinite(r.dh_sol_kj) ? r.dh_sol_kj.toFixed(2) : ""},${r.anchored},"${(r.liquid_warning || "").replace(/"/g, '""')}"`
       )
       .join("\n");
     downloadBlob("solvmate3_ranking.csv", header + rows + "\n", "text/csv;charset=utf-8");
@@ -906,10 +919,10 @@ function exportCsv() {
     const header = "solvent,temp_c,log_s,mg_ml,dh_sol_kj_mol,in_liquid_range\n";
     const lines = [];
     for (const s of lastTCurveResult.series) {
-      const dh = s.dh_sol_kj != null ? s.dh_sol_kj.toFixed(2) : "";
+      const dh = Number.isFinite(s.dh_sol_kj) ? s.dh_sol_kj.toFixed(2) : "";
       for (const pt of s.points) {
         lines.push(
-          `"${s.raw.replace(/"/g, '""')}",${pt.temp_c},${pt.log_s.toFixed(4)},${pt.mg_ml.toFixed(4)},${dh},${pt.in_liquid_range}`
+          `"${s.raw.replace(/"/g, '""')}",${pt.temp_c},${csvNum(pt.log_s, 4)},${csvNum(pt.mg_ml, 4)},${dh},${pt.in_liquid_range}`
         );
       }
     }
@@ -1069,14 +1082,17 @@ function wireEvents() {
   }
 
   el.btnUndo.addEventListener("click", () => {
+    if (!wasm) return;
     wasm.sketcher_undo();
     applySketcherState(readWasmOutput());
   });
   el.btnRedo.addEventListener("click", () => {
+    if (!wasm) return;
     wasm.sketcher_redo();
     applySketcherState(readWasmOutput());
   });
   el.btnClear.addEventListener("click", () => {
+    if (!wasm) return;
     wasm.sketcher_clear();
     applySketcherState(readWasmOutput());
   });
@@ -1122,6 +1138,7 @@ function wireEvents() {
     }
   });
   el.btnMolfileLoad.addEventListener("click", () => {
+    if (!wasm) return;
     const out = callWithUtf8(el.molfileText.value, (p, l) => wasm.sketcher_load_molfile(p, l));
     applySketcherState(out, { syncSmiles: true, fit: true });
     el.molfileModal.classList.remove("open");
@@ -1219,6 +1236,17 @@ async function boot() {
 
     // 2. Boot Web Worker for non-blocking neural inference + CacheStorage weight caching
     worker = new Worker("./worker.js", { type: "module" });
+    const failAllPending = (msg) => {
+      for (const [, entry] of pendingWorker) {
+        entry.reject(new Error(msg));
+      }
+      pendingWorker.clear();
+      modelReady = false;
+      el.btnRank.disabled = true;
+      el.btnTCurve.disabled = true;
+      setStatus("err", msg);
+      showError(msg);
+    };
     worker.onmessage = (ev) => {
       const { id, ok, data, error } = ev.data;
       const entry = pendingWorker.get(id);
@@ -1227,13 +1255,21 @@ async function boot() {
       if (ok) entry.resolve(data);
       else entry.reject(new Error(error));
     };
+    worker.onerror = (ev) => {
+      failAllPending(`Worker error: ${ev.message || "unexpected crash"}`);
+    };
+    worker.onmessageerror = () => {
+      failAllPending("Worker message deserialization failed");
+    };
 
-    const { version, modelInfo, modelError } = await callWorker("init", {
+    const { version, modelInfo, modelError, superseded } = await callWorker("init", {
       wasmUrl: new URL(WASM_URL, window.location.href).href,
       modelUrl: new URL(MODEL_URL, window.location.href).href,
     });
 
-    if (modelInfo) {
+    if (superseded) {
+      // User already uploaded a custom .sm3 model during boot; keep it active.
+    } else if (modelInfo) {
       modelReady = true;
       el.btnRank.disabled = false;
       el.btnTCurve.disabled = false;

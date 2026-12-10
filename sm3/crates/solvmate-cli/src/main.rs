@@ -106,6 +106,23 @@ fn cmd_train(args: &[String]) -> Result<(), String> {
         }
     }
 
+    if cfg.batch_solutes == 0 {
+        return Err("--batch-solutes must be > 0".to_string());
+    }
+    if cfg.model.hidden_dim == 0 || cfg.model.num_layers == 0 {
+        return Err("--hidden and --layers must be > 0".to_string());
+    }
+    if !cfg.lr.is_finite() || cfg.lr <= 0.0 {
+        return Err("--lr must be a finite positive number".to_string());
+    }
+    if !cfg.abs_loss_weight.is_finite()
+        || !cfg.pair_loss_weight.is_finite()
+        || cfg.abs_loss_weight < 0.0
+        || cfg.pair_loss_weight < 0.0
+    {
+        return Err("--abs-weight and --pair-weight must be finite non-negative numbers".to_string());
+    }
+
     println!(
         "Loading BigSolDB dataset from {} (accelerate_amx={})...",
         data_path.display(),
@@ -548,6 +565,11 @@ fn cmd_rank(args: &[String]) -> Result<(), String> {
             .trim()
             .parse()
             .map_err(|_| format!("invalid anchor logS value '{val_str}'"))?;
+        if !log_s.is_finite() || !(-30.0..=30.0).contains(&log_s) {
+            return Err(format!(
+                "anchor logS value '{val_str}' must be finite and within [-30, 30]"
+            ));
+        }
         let idx = specs
             .iter()
             .position(|s| {
@@ -617,6 +639,12 @@ fn cmd_t_curve(args: &[String]) -> Result<(), String> {
     if t_step_c <= 0 {
         return Err("--step must be > 0".to_string());
     }
+    if t_start_c <= -273 {
+        return Err("--start must be > -273 °C".to_string());
+    }
+    if t_end_c < t_start_c {
+        return Err("--end must be >= --start".to_string());
+    }
 
     let model_path = model_path.ok_or("missing required flag --model <path>")?;
     let solute = solute.ok_or("missing required flag --solute <SMILES>")?;
@@ -632,7 +660,10 @@ fn cmd_t_curve(args: &[String]) -> Result<(), String> {
     let mut tc = t_start_c;
     while tc <= t_end_c {
         temps_c.push(tc);
-        tc += t_step_c;
+        let Some(next_tc) = tc.checked_add(t_step_c) else {
+            break;
+        };
+        tc = next_tc;
     }
 
     let series = model.predict_t_curves(&solute, &base_specs, &temps_c, &[])?;
@@ -642,7 +673,7 @@ fn cmd_t_curve(args: &[String]) -> Result<(), String> {
             .dh_sol_kj
             .map_or_else(String::new, |v| format!("{v:.2}"));
         for (&t, &y) in temps_c.iter().zip(&s.log_s) {
-            println!("{},{t:.1},{y:.4},{dh_str}", s.raw_input);
+            println!("{},{t}.0,{y:.4},{dh_str}", s.raw_input);
         }
     }
     Ok(())

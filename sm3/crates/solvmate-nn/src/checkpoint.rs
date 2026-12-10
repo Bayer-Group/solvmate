@@ -218,14 +218,20 @@ pub fn f32_to_f16(val: f32) -> u16 {
         return sign | 0x7bff;
     }
     if exp < -14 {
-        // Subnormal or underflow to zero
-        if exp < -24 {
+        // Subnormal or underflow to zero (IEEE-754 round-to-nearest-even)
+        if exp < -25 {
             return sign;
         }
         let full_mant = mant | 0x0080_0000;
-        let shift = u32::try_from(-14 - exp + 13).unwrap_or(31);
-        let rounded = (full_mant + (1_u32 << (shift - 1))) >> shift;
-        return sign | u16::try_from(rounded & 0x03ff).unwrap_or(0);
+        let shift = u32::try_from(-14 - exp + 13).unwrap_or(24);
+        let base = full_mant >> shift;
+        let round_bit = (full_mant >> (shift - 1)) & 1;
+        let sticky = u32::from((full_mant & ((1_u32 << (shift - 1)) - 1)) != 0);
+        let lsb = base & 1;
+        let rounded = base + (round_bit & (sticky | lsb));
+        // Note: if `rounded == 0x0400` (subnormal rounds up to smallest normal 2^-14),
+        // keeping bit 10 yields the exact normal bit pattern `exp = 1, mant = 0`.
+        return sign | u16::try_from(rounded).unwrap_or(0);
     }
 
     let h_exp = u16::try_from(exp + 15).unwrap_or(0);
@@ -290,6 +296,21 @@ mod tests {
             let tol = v.abs() * 2e-3 + 1e-6;
             assert!(err <= tol, "f16 roundtrip for {v}: got {rt} (err={err})");
         }
+
+        // Subnormal-to-normal boundary (must round up to 0x0400 = 2^-14, NOT zero!)
+        let just_below_normal = f32::from_bits(0x387f_ffff);
+        assert_eq!(f32_to_f16(just_below_normal), 0x0400);
+        assert_eq!(f32_to_f16(-just_below_normal), 0x8400);
+
+        // Smallest subnormal tie-to-even at 2^-25 vs strictly above 2^-25
+        let half_min_sub = 2.0_f32.powi(-25);
+        assert_eq!(f32_to_f16(half_min_sub), 0x0000);
+        assert_eq!(f32_to_f16(f32::from_bits(half_min_sub.to_bits() + 1)), 0x0001);
+        assert_eq!(f32_to_f16(2.0_f32.powi(-24)), 0x0001);
+
+        // Overflow clamps cleanly to max finite f16 (65504.0 = 0x7bff)
+        assert_eq!(f32_to_f16(1e6), 0x7bff);
+        assert_eq!(f32_to_f16(-1e6), 0xfbff);
     }
 
     #[test]

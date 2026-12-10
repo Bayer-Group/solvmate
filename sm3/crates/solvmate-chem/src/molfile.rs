@@ -47,14 +47,21 @@ pub fn parse_molfile_v2000(input: &str) -> Result<Molecule, MolfileError> {
 
     // Line 4 (index 3) is the counts line: aaabbblllfffcccsssxxxrrrpppiiimmmvvvvvv
     let counts = lines[3];
-    if counts.len() < 6 {
-        return Err(MolfileError::new(4, "counts line is too short"));
+    if counts.contains("V3000") {
+        return Err(MolfileError::new(
+            4,
+            "Molfile V3000 is not supported (expected V2000)",
+        ));
     }
-    let num_atoms: usize = counts[0..3]
+    let num_atoms_str =
+        slice_cols(counts, 0, 3).ok_or_else(|| MolfileError::new(4, "counts line is too short"))?;
+    let num_bonds_str =
+        slice_cols(counts, 3, 6).ok_or_else(|| MolfileError::new(4, "counts line is too short"))?;
+    let num_atoms: usize = num_atoms_str
         .trim()
         .parse()
         .map_err(|_| MolfileError::new(4, "invalid atom count"))?;
-    let num_bonds: usize = counts[3..6]
+    let num_bonds: usize = num_bonds_str
         .trim()
         .parse()
         .map_err(|_| MolfileError::new(4, "invalid bond count"))?;
@@ -72,18 +79,27 @@ pub fn parse_molfile_v2000(input: &str) -> Result<Molecule, MolfileError> {
     for i in 0..num_atoms {
         let line_no = 5 + i;
         let line = lines[4 + i];
-        if line.len() < 34 {
-            return Err(MolfileError::new(line_no, "atom line is too short"));
-        }
-        let x: f64 = line[0..10]
+        let x_str = slice_cols(line, 0, 10)
+            .ok_or_else(|| MolfileError::new(line_no, "atom line is too short"))?;
+        let y_str = slice_cols(line, 10, 20)
+            .ok_or_else(|| MolfileError::new(line_no, "atom line is too short"))?;
+        let sym_str = slice_cols_clamped(line, 31, 34)
+            .ok_or_else(|| MolfileError::new(line_no, "atom line is too short"))?;
+        let x: f64 = x_str
             .trim()
             .parse()
             .map_err(|_| MolfileError::new(line_no, "invalid atom x coordinate"))?;
-        let y: f64 = line[10..20]
+        let y: f64 = y_str
             .trim()
             .parse()
             .map_err(|_| MolfileError::new(line_no, "invalid atom y coordinate"))?;
-        let sym = line[31..34.min(line.len())].trim();
+        if !x.is_finite() || !y.is_finite() {
+            return Err(MolfileError::new(
+                line_no,
+                "atom coordinates must be finite numbers",
+            ));
+        }
+        let sym = sym_str.trim();
         let element = Element::from_symbol(sym)
             .ok_or_else(|| MolfileError::new(line_no, format!("unknown element '{sym}'")))?;
 
@@ -91,8 +107,8 @@ pub fn parse_molfile_v2000(input: &str) -> Result<Molecule, MolfileError> {
         atom.coords_2d = Some([x, y]);
 
         // Legacy V2000 charge code at columns 37..39 (0-indexed 36..39)
-        if line.len() >= 39
-            && let Ok(chg_code) = line[36..39].trim().parse::<u8>()
+        if let Some(chg_str) = slice_cols(line, 36, 39)
+            && let Ok(chg_code) = chg_str.trim().parse::<u8>()
         {
             atom.formal_charge = match chg_code {
                 1 => 3,
@@ -111,24 +127,30 @@ pub fn parse_molfile_v2000(input: &str) -> Result<Molecule, MolfileError> {
     for i in 0..num_bonds {
         let line_no = 5 + num_atoms + i;
         let line = lines[4 + num_atoms + i];
-        if line.len() < 9 {
-            return Err(MolfileError::new(line_no, "bond line is too short"));
-        }
-        let a1: usize = line[0..3]
+        let a1_str = slice_cols(line, 0, 3)
+            .ok_or_else(|| MolfileError::new(line_no, "bond line is too short"))?;
+        let a2_str = slice_cols(line, 3, 6)
+            .ok_or_else(|| MolfileError::new(line_no, "bond line is too short"))?;
+        let btype_str = slice_cols(line, 6, 9)
+            .ok_or_else(|| MolfileError::new(line_no, "bond line is too short"))?;
+        let a1: usize = a1_str
             .trim()
             .parse()
             .map_err(|_| MolfileError::new(line_no, "invalid bond first atom index"))?;
-        let a2: usize = line[3..6]
+        let a2: usize = a2_str
             .trim()
             .parse()
             .map_err(|_| MolfileError::new(line_no, "invalid bond second atom index"))?;
-        let btype: u8 = line[6..9]
+        let btype: u8 = btype_str
             .trim()
             .parse()
             .map_err(|_| MolfileError::new(line_no, "invalid bond type"))?;
 
         if a1 == 0 || a2 == 0 || a1 > num_atoms || a2 > num_atoms {
             return Err(MolfileError::new(line_no, "bond atom index out of range"));
+        }
+        if a1 == a2 {
+            return Err(MolfileError::new(line_no, "self-loop bond is not allowed"));
         }
         let order = match btype {
             1 => BondOrder::Single,
@@ -144,8 +166,8 @@ pub fn parse_molfile_v2000(input: &str) -> Result<Molecule, MolfileError> {
         };
 
         let mut bond = Bond::new(a1 - 1, a2 - 1, order);
-        if line.len() >= 12
-            && let Ok(stereo_code) = line[9..12].trim().parse::<u8>()
+        if let Some(stereo_str) = slice_cols(line, 9, 12)
+            && let Ok(stereo_code) = stereo_str.trim().parse::<u8>()
         {
             bond.stereo = match stereo_code {
                 1 => BondStereo::Wedge,
@@ -169,11 +191,22 @@ pub fn parse_molfile_v2000(input: &str) -> Result<Molecule, MolfileError> {
                 }
                 cleared_legacy_charges = true;
             }
-            let nums: Vec<i32> = rest
+            let Ok(nums) = rest
                 .split_whitespace()
-                .filter_map(|t| t.parse::<i32>().ok())
-                .collect();
-            for pair in nums.get(1..).unwrap_or(&[]).as_chunks::<2>().0 {
+                .map(str::parse::<i32>)
+                .collect::<Result<Vec<_>, _>>()
+            else {
+                continue;
+            };
+            let declared = usize::try_from(nums.first().copied().unwrap_or(0)).unwrap_or(0);
+            for pair in nums
+                .get(1..)
+                .unwrap_or(&[])
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .take(declared)
+            {
                 if let (Ok(idx), Ok(chg)) = (usize::try_from(pair[0]), i8::try_from(pair[1]))
                     && idx >= 1
                     && idx <= mol.atoms.len()
@@ -182,14 +215,25 @@ pub fn parse_molfile_v2000(input: &str) -> Result<Molecule, MolfileError> {
                 }
             }
         } else if let Some(rest) = line.strip_prefix("M  ISO") {
-            let nums: Vec<u16> = rest
+            let Ok(nums) = rest
                 .split_whitespace()
-                .filter_map(|t| t.parse::<u16>().ok())
-                .collect();
-            for pair in nums.get(1..).unwrap_or(&[]).as_chunks::<2>().0 {
+                .map(str::parse::<u16>)
+                .collect::<Result<Vec<_>, _>>()
+            else {
+                continue;
+            };
+            let declared = usize::from(nums.first().copied().unwrap_or(0));
+            for pair in nums
+                .get(1..)
+                .unwrap_or(&[])
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .take(declared)
+            {
                 let idx = usize::from(pair[0]);
                 if idx >= 1 && idx <= mol.atoms.len() {
-                    mol.atoms[idx - 1].isotope = Some(pair[1]);
+                    mol.atoms[idx - 1].isotope = if pair[1] == 0 { None } else { Some(pair[1]) };
                 }
             }
         }
@@ -203,8 +247,12 @@ pub fn parse_molfile_v2000(input: &str) -> Result<Molecule, MolfileError> {
 /// Serializes a [`Molecule`] to an MDL Molfile V2000 string.
 #[must_use]
 pub fn to_molfile_v2000(mol: &Molecule, title: &str) -> String {
+    let clean_title: String = title
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .collect();
     let mut out = String::new();
-    let _ = writeln!(out, "{title}");
+    let _ = writeln!(out, "{clean_title}");
     let _ = writeln!(out, "  Solvmate 3.0");
     let _ = writeln!(out);
     let _ = writeln!(
@@ -272,4 +320,48 @@ pub fn to_molfile_v2000(mol: &Molecule, title: &str) -> String {
 
     out.push_str("M  END\n");
     out
+}
+
+/// Safely extracts character columns `[start..end)` from a line without panicking on UTF-8 boundaries.
+fn slice_cols(line: &str, start: usize, end: usize) -> Option<&str> {
+    let mut start_byte = None;
+    let mut end_byte = None;
+    for (ci, (bi, _)) in line.char_indices().enumerate() {
+        if ci == start {
+            start_byte = Some(bi);
+        }
+        if ci == end {
+            end_byte = Some(bi);
+            break;
+        }
+    }
+    if start_byte.is_none() && start == line.chars().count() {
+        start_byte = Some(line.len());
+    }
+    if end_byte.is_none() && end == line.chars().count() {
+        end_byte = Some(line.len());
+    }
+    let s = start_byte?;
+    let e = end_byte?;
+    line.get(s..e)
+}
+
+/// Safely extracts character columns `[start..min(end, char_len))`, requiring at least 1 character.
+fn slice_cols_clamped(line: &str, start: usize, end: usize) -> Option<&str> {
+    let mut start_byte = None;
+    let mut end_byte = line.len();
+    for (ci, (bi, _)) in line.char_indices().enumerate() {
+        if ci == start {
+            start_byte = Some(bi);
+        }
+        if ci == end {
+            end_byte = bi;
+            break;
+        }
+    }
+    let s = start_byte?;
+    if s >= end_byte {
+        return None;
+    }
+    line.get(s..end_byte)
 }

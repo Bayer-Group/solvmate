@@ -1,3 +1,5 @@
+#![cfg_attr(not(target_os = "macos"), forbid(unsafe_code))]
+
 //! Zero-dependency neural network, arena autograd, Apple Accelerate AMX GEMM,
 //! `GINEConv` molecular encoder, Siamese antisymmetric solubility model, `f16` checkpoints,
 //! `AdamW` optimizer, `BigSolDB` 2.2 trainer/evaluator, and weighted least-squares ranker.

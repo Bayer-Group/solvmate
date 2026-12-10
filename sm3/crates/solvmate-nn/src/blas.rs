@@ -90,7 +90,14 @@ pub fn gemm(
 
     #[cfg(target_os = "macos")]
     {
-        if let (Ok(mi), Ok(ni), Ok(ki)) = (i32::try_from(m), i32::try_from(n), i32::try_from(k)) {
+        if let (Ok(mi), Ok(ni), Ok(ki), Ok(_), Ok(_), Ok(_)) = (
+            i32::try_from(m),
+            i32::try_from(n),
+            i32::try_from(k),
+            i32::try_from(a_len),
+            i32::try_from(b_len),
+            i32::try_from(c_len),
+        ) {
             let lda = if trans_a { mi } else { ki };
             let ldb = if trans_b { ki } else { ni };
             let ldc = ni;
