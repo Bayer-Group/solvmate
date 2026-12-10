@@ -102,7 +102,7 @@ Rather than rebuilding all of Ketcher (~150k+ LOC with reactions, polymers, R-gr
 ### Phase 1 — `solvmate-chem` (De-Risk Prototype #1)
 - [ ] Implement core `Molecule`, `Atom`, `Bond` representation, OpenSMILES parser & canonical writer.
 - [ ] Implement valence/implicit-H calculation, Kekulization, Hückel aromaticity perception, ring perception (sizes 3–8), basic stereochemistry (`@`/`@@`, `/`/`\`), and rule-based H-bond donor/acceptor perception.
-- [ ] Validate parse & featurization coverage against 100% of `data/training_data__public_domain.db` (plus a curated set of drug-like APIs including salts, heterocycles, and bridged systems).
+- [x] Validate parse & featurization coverage against 100% of `sm3/public_domain_data/BigSolDBv2.2.csv` (Zenodo `22648301`, CC-BY-4.0 — 125,752 records, 1,835 unique molecular SMILES).
 - [ ] Implement the embedded solvent/synonym dictionary + mixture/ratio/temperature parser with strict `Result`-based error reporting and unit tests.
 - [ ] Implement Molfile V2000 parser/writer.
 

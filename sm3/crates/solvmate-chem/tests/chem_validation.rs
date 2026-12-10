@@ -1,0 +1,355 @@
+#![allow(clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+
+use solvmate_chem::{
+    BondOrder, BondStereo, DEFAULT_TEMP_K, EDGE_FEAT_DIM, Element, Hybridization, NODE_FEAT_DIM,
+    SOLVENT_CATALOG, featurize_molecule, parse_molfile_v2000, parse_smiles, parse_solvent_entry,
+    to_canonical_smiles, to_molfile_v2000,
+};
+
+/// Splits the first `max_cols` fields of an RFC 4180 CSV line (handling quoted commas).
+fn csv_first_cols(line: &str, max_cols: usize) -> Vec<String> {
+    let mut cols = Vec::with_capacity(max_cols);
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    cur.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                cur.push(ch);
+            }
+        } else {
+            match ch {
+                '"' => in_quotes = true,
+                ',' => {
+                    cols.push(std::mem::take(&mut cur));
+                    if cols.len() == max_cols {
+                        return cols;
+                    }
+                }
+                '\r' => {}
+                _ => cur.push(ch),
+            }
+        }
+    }
+    if cols.len() < max_cols {
+        cols.push(cur);
+    }
+    cols
+}
+
+#[test]
+fn all_bigsoldb_v2_2_smiles_parse_and_featurize() {
+    let csv_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../public_domain_data/BigSolDBv2.2.csv");
+    let file = File::open(&csv_path)
+        .unwrap_or_else(|e| panic!("failed to open {}: {e}", csv_path.display()));
+    let reader = BufReader::new(file);
+
+    let mut unique_smiles = BTreeSet::new();
+    for (line_idx, line_res) in reader.lines().enumerate() {
+        let line = line_res.expect("read csv line");
+        if line_idx == 0 || line.trim().is_empty() {
+            continue;
+        }
+        let cols = csv_first_cols(&line, 4);
+        if let Some(solute) = cols.first().map(|s| s.trim())
+            && !solute.is_empty()
+            && solute != "-"
+        {
+            unique_smiles.insert(solute.to_string());
+        }
+        if let Some(solvent) = cols.get(3).map(|s| s.trim())
+            && !solvent.is_empty()
+            && solvent != "-"
+        {
+            unique_smiles.insert(solvent.to_string());
+        }
+    }
+
+    // BigSolDB v2.2 uses "-" as a placeholder for polymeric solvents (e.g. PEG-400); verify it is rejected.
+    assert!(parse_smiles("-").is_err());
+
+    assert!(
+        unique_smiles.len() >= 1_700,
+        "expected >= 1700 unique BigSolDB v2.2 SMILES, got {}",
+        unique_smiles.len()
+    );
+
+    let mut failures = Vec::new();
+    for smi in &unique_smiles {
+        match parse_smiles(smi) {
+            Ok(mol) => {
+                assert!(mol.num_atoms() > 0, "zero atoms for {smi}");
+                let g = featurize_molecule(&mol);
+                assert_eq!(g.num_nodes, mol.num_atoms());
+                assert_eq!(g.node_dim, NODE_FEAT_DIM);
+                assert_eq!(g.edge_dim, EDGE_FEAT_DIM);
+                assert_eq!(g.node_features.len(), g.num_nodes * NODE_FEAT_DIM);
+                assert_eq!(g.edge_features.len(), g.num_edges() * EDGE_FEAT_DIM);
+                assert!(
+                    g.node_features.iter().all(|v| v.is_finite()),
+                    "non-finite node feature for {smi}"
+                );
+                assert!(
+                    g.edge_features.iter().all(|v| v.is_finite()),
+                    "non-finite edge feature for {smi}"
+                );
+
+                // Roundtrip canonical SMILES must also parse cleanly with the same atom & bond count.
+                let can = to_canonical_smiles(&mol);
+                match parse_smiles(&can) {
+                    Ok(mol2) => {
+                        assert_eq!(
+                            mol.num_atoms(),
+                            mol2.num_atoms(),
+                            "atom count mismatch on roundtrip: {smi} -> {can}"
+                        );
+                        assert_eq!(
+                            mol.num_bonds(),
+                            mol2.num_bonds(),
+                            "bond count mismatch on roundtrip: {smi} -> {can}"
+                        );
+                    }
+                    Err(err) => failures.push(format!("roundtrip failed for {smi} -> {can}: {err}")),
+                }
+            }
+            Err(err) => failures.push(format!("parse failed for {smi}: {err}")),
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "failed on {}/{} BigSolDB v2.2 SMILES:\n{}",
+        failures.len(),
+        unique_smiles.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn canonical_smiles_invariance_and_aromaticity() {
+    let cases = [
+        ("CCO", "OCC"),
+        ("c1ccccc1", "C1=CC=CC=C1"),
+        ("c1ccc2ccccc2c1", "C1=CC=C2C=CC=CC2=C1"),
+        ("CC(C)=O", "O=C(C)C"),
+        ("c1ccncc1", "C1=CC=NC=C1"),
+        ("c1ccoc1", "C1=COC=C1"),
+        ("c1ccsc1", "C1=CSC=C1"),
+    ];
+    for (a, b) in cases {
+        let ma = parse_smiles(a).expect("parse a");
+        let mb = parse_smiles(b).expect("parse b");
+        assert_eq!(
+            to_canonical_smiles(&ma),
+            to_canonical_smiles(&mb),
+            "canonical mismatch for {a} vs {b}"
+        );
+    }
+}
+
+#[test]
+fn chemical_perception_edge_cases() {
+    // Thiophene: aromatic S must have 0 implicit Hs (not 1 from S valence=4!).
+    let thiophene = parse_smiles("c1ccsc1").expect("thiophene");
+    let s_idx = thiophene
+        .atoms
+        .iter()
+        .position(|a| a.element == Element::S)
+        .expect("sulfur");
+    assert!(thiophene.atoms[s_idx].is_aromatic);
+    assert_eq!(thiophene.atoms[s_idx].implicit_hs, 0);
+    assert!(thiophene.atoms[s_idx].is_in_ring_size(5));
+    assert!((thiophene.molecular_weight() - 84.14).abs() < 0.1);
+
+    // Pyridine vs pyrrole: pyridine N is acceptor (0 H), pyrrole [nH] is donor (1 H, not acceptor).
+    let pyridine = parse_smiles("c1ccncc1").expect("pyridine");
+    let pn = pyridine
+        .atoms
+        .iter()
+        .find(|a| a.element == Element::N)
+        .expect("pyridine N");
+    assert_eq!(pn.implicit_hs, 0);
+    assert!(pn.is_hbond_acceptor);
+    assert!(!pn.is_hbond_donor);
+
+    let pyrrole = parse_smiles("c1cc[nH]c1").expect("pyrrole");
+    let rn = pyrrole
+        .atoms
+        .iter()
+        .find(|a| a.element == Element::N)
+        .expect("pyrrole N");
+    assert_eq!(rn.implicit_hs, 1);
+    assert!(rn.is_hbond_donor);
+    assert!(!rn.is_hbond_acceptor);
+
+    // Amide N (DMF / acetamide) should not be marked H-bond acceptor, whereas O=C is acceptor.
+    let acetamide = parse_smiles("CC(=O)N").expect("acetamide");
+    let n_atom = acetamide.atoms.iter().find(|a| a.element == Element::N).expect("N");
+    let o_atom = acetamide.atoms.iter().find(|a| a.element == Element::O).expect("O");
+    assert!(n_atom.is_hbond_donor);
+    assert!(!n_atom.is_hbond_acceptor);
+    assert_eq!(n_atom.hybridization, Hybridization::Sp2);
+    assert!(o_atom.is_hbond_acceptor);
+
+    // E/Z alkene stereochemistry
+    let trans_butene = parse_smiles(r"C/C=C/C").expect("trans-2-butene");
+    let cis_butene = parse_smiles(r"C/C=C\C").expect("cis-2-butene");
+    let trans_db = trans_butene
+        .bonds
+        .iter()
+        .find(|b| b.order == BondOrder::Double)
+        .expect("double bond");
+    let cis_db = cis_butene
+        .bonds
+        .iter()
+        .find(|b| b.order == BondOrder::Double)
+        .expect("double bond");
+    assert_eq!(trans_db.stereo, BondStereo::Trans);
+    assert_eq!(cis_db.stereo, BondStereo::Cis);
+
+    // Water (0 bonds) and sodium chloride salt (disconnected charged ions) featurize cleanly.
+    let water = parse_smiles("O").expect("water");
+    assert_eq!(water.atoms[0].implicit_hs, 2);
+    assert!((water.molecular_weight() - 18.015).abs() < 0.01);
+    let wg = featurize_molecule(&water);
+    assert_eq!(wg.num_nodes, 1);
+    assert_eq!(wg.num_edges(), 0);
+
+    let nacl = parse_smiles("[Na+].[Cl-]").expect("NaCl");
+    assert_eq!(nacl.total_charge(), 0);
+    assert_eq!(nacl.connected_components().len(), 2);
+    let ng = featurize_molecule(&nacl);
+    assert_eq!(ng.num_nodes, 2);
+}
+
+#[test]
+fn solvent_catalog_all_entries_valid() {
+    for entry in SOLVENT_CATALOG {
+        let mol = parse_smiles(entry.smiles)
+            .unwrap_or_else(|e| panic!("catalog entry '{}' invalid SMILES '{}': {e}", entry.name, entry.smiles));
+        assert!(mol.num_atoms() > 0);
+        let parsed = parse_solvent_entry(entry.name)
+            .unwrap_or_else(|e| panic!("catalog entry '{}' failed self-lookup: {e}", entry.name));
+        assert_eq!(parsed.components.len(), 1);
+    }
+}
+
+#[test]
+fn v2_ess_and_all_solvent_presets_parse_cleanly() {
+    let ess_and_all = [
+        // V2 ESS preset (including German names & mixtures)
+        "n-Heptan",
+        "Cyclohexan",
+        "Diisopropylether",
+        "Toluol",
+        "Tetrahydrofuran",
+        "Aceton",
+        "Ethylacetat",
+        "ACN",
+        "2-Propanol",
+        "Ethanol",
+        "EtOH / Wasser 1:1",
+        "Methanol",
+        "Wasser",
+        "Dichlormethan",
+        "Isopropanol/Wasser 1/1",
+        // Representative V2 ALL preset entries
+        "2,2-dimethyl-4-methylpentane",
+        "di-isopropylether",
+        "methyl t-butylether",
+        "methylisobutylketone",
+        "water : Nonaethyleneglycol 1 : 1",
+        "Nonaethylene glycol",
+        "methylene chloride",
+        "ethanol : water 1 : 1",
+        "4-methyl pentan-2-ol",
+        "2-methyl pentanol",
+        "iso-butanol",
+        "butylacetate",
+        "1,4-dioxane",
+        "t-butyl alcohol",
+        "isoamyl alcohol",
+        "dimethyl sulfoxide",
+        "dimethylformamide",
+        // Direct SMILES & ternary mixture
+        "CS(C)=O",
+        "MeOH : Water = 10 : 1",
+        "MeOH : DCM : H2O = 10 : 10 : 1",
+        "ethanol/water(70:30)vol",
+    ];
+
+    for entry in ess_and_all {
+        let spec = parse_solvent_entry(entry)
+            .unwrap_or_else(|e| panic!("failed to parse preset solvent '{entry}': {e}"));
+        let frac_sum: f32 = spec.components.iter().map(|c| c.fraction).sum();
+        assert!(
+            (frac_sum - 1.0).abs() < 1e-5,
+            "fractions did not sum to 1 for '{entry}': {frac_sum}"
+        );
+    }
+}
+
+#[test]
+fn temperature_and_mixture_bug_regressions() {
+    // V2 bug regression: 25C and 298.15K MUST map to the exact same canonical Kelvin value!
+    let c25 = parse_solvent_entry("ethanol 25C").expect("25C");
+    let k298 = parse_solvent_entry("ethanol 298.15K").expect("298.15K");
+    let def = parse_solvent_entry("ethanol").expect("default");
+    assert!((c25.temp_k - DEFAULT_TEMP_K).abs() < 1e-4);
+    assert!((k298.temp_k - DEFAULT_TEMP_K).abs() < 1e-4);
+    assert!((def.temp_k - DEFAULT_TEMP_K).abs() < 1e-4);
+
+    let cold = parse_solvent_entry("acetone -20 °C").expect("-20C");
+    assert!((cold.temp_c() - (-20.0)).abs() < 1e-4);
+    assert!((cold.temp_k - 253.15).abs() < 1e-4);
+
+    // Invalid physical temperature rejected
+    assert!(parse_solvent_entry("ethanol -300C").is_err());
+    assert!(parse_solvent_entry("ethanol 0K").is_err());
+
+    // V2 bug regression: non-uniform ratios must normalize by SUM (11), not length (2)!
+    let mix = parse_solvent_entry("MeOH : Water = 10 : 1 50C").expect("10:1 mix");
+    assert_eq!(mix.components.len(), 2);
+    assert!((mix.components[0].fraction - (10.0 / 11.0)).abs() < 1e-5);
+    assert!((mix.components[1].fraction - (1.0 / 11.0)).abs() < 1e-5);
+    assert!((mix.temp_c() - 50.0).abs() < 1e-4);
+
+    // Ternary mixture works cleanly (no max_mix=2 restriction!)
+    let tri = parse_solvent_entry("MeOH : DCM : H2O = 10 : 10 : 1").expect("ternary");
+    assert_eq!(tri.components.len(), 3);
+    assert!((tri.components[0].fraction - (10.0 / 21.0)).abs() < 1e-5);
+    assert!((tri.components[2].fraction - (1.0 / 21.0)).abs() < 1e-5);
+
+    // Unrecognized solvent returns an explicit error instead of silently dropping!
+    assert!(parse_solvent_entry("unobtanium_solvent").is_err());
+    assert!(parse_solvent_entry("MeOH : Water = 1 : 0").is_err());
+}
+
+#[test]
+fn molfile_v2000_roundtrip_preserves_coords_and_charges() {
+    let mut mol = parse_smiles("C[N+](=O)[O-]").expect("nitromethane");
+    for (i, a) in mol.atoms.iter_mut().enumerate() {
+        a.coords_2d = Some([f64::from(u32::try_from(i).expect("idx")), 1.5]);
+    }
+    let sdf = to_molfile_v2000(&mol, "nitromethane");
+    let parsed = parse_molfile_v2000(&sdf).expect("parse v2000");
+
+    assert_eq!(parsed.num_atoms(), mol.num_atoms());
+    assert_eq!(parsed.num_bonds(), mol.num_bonds());
+    assert_eq!(parsed.total_charge(), 0);
+    assert_eq!(to_canonical_smiles(&parsed), to_canonical_smiles(&mol));
+    assert_eq!(parsed.atoms[2].coords_2d, Some([2.0, 1.5]));
+}

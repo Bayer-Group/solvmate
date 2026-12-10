@@ -2,12 +2,33 @@
 
 //! Zero-dependency cheminformatics core for Solvmate 3.0.
 //!
-//! Planned modules (Phase 1):
-//! - `smiles`: `OpenSMILES` parser & canonical SMILES writer
-//! - `mol`: Molecular graph, valence, Kekulization, Hückel aromaticity, rings, stereo
-//! - `featurize`: Atom/bond graph featurization (shared identically by training and WASM inference)
-//! - `molfile`: MDL Molfile V2000 parser & writer
-//! - `solvent`: Embedded solvent synonym table, mixture ratio, and temperature parser
+//! Provides:
+//! - [`element`]: Periodic table, atomic weights, and neutral organic valences
+//! - [`mol`]: Molecular graph data structures (`Molecule`, `Atom`, `Bond`)
+//! - [`smiles`]: `OpenSMILES` parser and deterministic canonical SMILES writer
+//! - [`perceive`]: Rings, Hückel aromaticity, implicit Hs, conjugation, hybridization, E/Z stereo, H-bond donors/acceptors
+//! - [`featurize`]: OOV-safe GNN molecular graph featurizer (`MolGraph`)
+//! - [`solvent`]: Embedded solvent dictionary, mixture ratio normalization, and Kelvin temperature parser
+//! - [`molfile`]: MDL Molfile V2000 parser and writer
+
+pub mod element;
+pub mod featurize;
+pub mod mol;
+pub mod molfile;
+pub mod perceive;
+pub mod smiles;
+pub mod solvent;
+
+pub use element::Element;
+pub use featurize::{EDGE_FEAT_DIM, MolGraph, NODE_FEAT_DIM, featurize_molecule};
+pub use mol::{Atom, Bond, BondOrder, BondStereo, Chirality, Hybridization, Molecule};
+pub use molfile::{MolfileError, parse_molfile_v2000, to_molfile_v2000};
+pub use perceive::perceive;
+pub use smiles::{SmilesError, parse_smiles, parse_smiles_raw, to_canonical_smiles};
+pub use solvent::{
+    DEFAULT_TEMP_K, KELVIN_OFFSET, SOLVENT_CATALOG, SolventComponent, SolventInfo,
+    SolventParseError, SolventSpec, lookup_solvent, name_for_smiles, parse_solvent_entry,
+};
 
 /// Crate version reported to CLI and WASM frontends.
 #[must_use]
