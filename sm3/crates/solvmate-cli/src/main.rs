@@ -3,6 +3,7 @@
 //! Zero-dependency CLI for Solvmate 3.0 training, evaluation, solvent ranking, and T-curves.
 
 use std::env;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -35,6 +36,7 @@ fn main() -> ExitCode {
         }
         "train" => cmd_train(&args[1..]),
         "eval" => cmd_eval(&args[1..]),
+        "ablation" => cmd_ablation(&args[1..]),
         "rank" => cmd_rank(&args[1..]),
         "t-curve" => cmd_t_curve(&args[1..]),
         other => Err(format!("unknown subcommand '{other}'")),
@@ -84,6 +86,12 @@ fn cmd_train(args: &[String]) -> Result<(), String> {
             }
             "--eval-every" => {
                 cfg.eval_every = parse_val(args, &mut i, "--eval-every")?;
+            }
+            "--abs-weight" => {
+                cfg.abs_loss_weight = parse_val(args, &mut i, "--abs-weight")?;
+            }
+            "--pair-weight" => {
+                cfg.pair_loss_weight = parse_val(args, &mut i, "--pair-weight")?;
             }
             "--f32" => {
                 dtype = WeightDtype::F32;
@@ -180,6 +188,157 @@ fn cmd_eval(args: &[String]) -> Result<(), String> {
         test_m.abs_r2
     );
     Ok(())
+}
+
+#[allow(clippy::too_many_lines)]
+fn cmd_ablation(args: &[String]) -> Result<(), String> {
+    let mut data_path = PathBuf::from("public_domain_data/BigSolDBv2.2.csv");
+    let mut epochs = 40_usize;
+    let mut hidden_dim = 96_usize;
+    let mut num_layers = 3_usize;
+    let mut seeds_csv = "42,43,44".to_string();
+    let mut csv_out: Option<PathBuf> = None;
+
+    let mut i = 0_usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--data" => data_path = PathBuf::from(next_val(args, &mut i, "--data")?),
+            "--epochs" => epochs = parse_val(args, &mut i, "--epochs")?,
+            "--hidden" => hidden_dim = parse_val(args, &mut i, "--hidden")?,
+            "--layers" => num_layers = parse_val(args, &mut i, "--layers")?,
+            "--seeds" => seeds_csv = next_val(args, &mut i, "--seeds")?,
+            "--csv" => csv_out = Some(PathBuf::from(next_val(args, &mut i, "--csv")?)),
+            flag => return Err(format!("unknown ablation flag '{flag}'")),
+        }
+    }
+
+    let seeds: Vec<u64> = seeds_csv
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<u64>().map_err(|_| format!("invalid seed '{s}'")))
+        .collect::<Result<_, _>>()?;
+    if seeds.is_empty() {
+        return Err("at least one seed is required".to_string());
+    }
+
+    println!(
+        "=== Solvmate 3.0 Controlled Ablation: Absolute vs. Relative vs. Joint (accelerate_amx={}) ===",
+        using_accelerate()
+    );
+    let dataset = SolubilityDataset::load_bigsoldb_csv(&data_path)?;
+    println!(
+        "Dataset: {} obs, {} solutes, {} solvents | hidden={hidden_dim}, layers={num_layers}, epochs={epochs}, seeds={seeds:?}\n",
+        dataset.total_observations,
+        dataset.solute_graphs.len(),
+        dataset.solvent_graphs.len()
+    );
+
+    let arms: [(&str, f32, f32); 3] = [
+        ("Pure Absolute (abs=1.0, pair=0.0)", 1.0, 0.0),
+        ("Pure Relative (abs=0.0, pair=1.0)", 0.0, 1.0),
+        ("Joint Multi-Task (abs=0.4, pair=1.0)", 0.4, 1.0),
+    ];
+
+    let mut csv_rows = String::from(
+        "framing,abs_weight,pair_weight,seed,best_epoch,elapsed_s,all_cond_spearman,cross_solvent_spearman,cross_solvent_kendall,abs_mae,abs_rmse,abs_r2\n",
+    );
+
+    println!(
+        "{:<38} {:>12} {:>12} {:>12} {:>10}",
+        "Framing", "All-Cond ρ", "CrossSolv ρ", "CrossSolv τ", "Abs MAE"
+    );
+    println!("{}", "-".repeat(88));
+
+    for (label, abs_w, pair_w) in arms {
+        let mut all_rhos = Vec::with_capacity(seeds.len());
+        let mut cs_rhos = Vec::with_capacity(seeds.len());
+        let mut cs_taus = Vec::with_capacity(seeds.len());
+        let mut maes = Vec::with_capacity(seeds.len());
+
+        for &seed in &seeds {
+            let split = dataset.split_by_solute(0.8, 0.1, seed);
+            let cfg = TrainConfig {
+                model: ModelConfig {
+                    hidden_dim,
+                    num_layers,
+                    ..ModelConfig::default()
+                },
+                epochs,
+                abs_loss_weight: abs_w,
+                pair_loss_weight: pair_w,
+                eval_every: 5,
+                seed,
+                ..TrainConfig::default()
+            };
+            let summary = train_model(&dataset, &split, cfg, |_| {});
+            let m = summary.test_metrics;
+
+            let (all_rho, cs_rho, cs_tau) = if pair_w <= 0.0 {
+                (
+                    m.abs_only_spearman,
+                    m.abs_only_cross_solvent_spearman,
+                    m.abs_only_cross_solvent_kendall,
+                )
+            } else if abs_w <= 0.0 {
+                (
+                    m.pair_only_spearman,
+                    m.pair_only_cross_solvent_spearman,
+                    m.pair_only_cross_solvent_kendall,
+                )
+            } else {
+                (m.mean_spearman, m.cross_solvent_spearman, m.cross_solvent_kendall)
+            };
+
+            all_rhos.push(all_rho);
+            cs_rhos.push(cs_rho);
+            cs_taus.push(cs_tau);
+            maes.push(m.abs_mae);
+
+            let _ = writeln!(
+                csv_rows,
+                "\"{label}\",{abs_w},{pair_w},{seed},{},{:.2},{all_rho:.6},{cs_rho:.6},{cs_tau:.6},{:.6},{:.6},{:.6}",
+                summary.best_epoch, summary.elapsed_secs, m.abs_mae, m.abs_rmse, m.abs_r2
+            );
+        }
+
+        let (m_all, s_all) = mean_std(&all_rhos);
+        let (m_cs, s_cs) = mean_std(&cs_rhos);
+        let (m_tau, s_tau) = mean_std(&cs_taus);
+        let (m_mae, s_mae) = mean_std(&maes);
+        let mae_str = if abs_w <= 0.0 {
+            "   n/a".to_string()
+        } else {
+            format!("{m_mae:.3}±{s_mae:.3}")
+        };
+        println!(
+            "{label:<38} {m_all:.3}±{s_all:.3}  {m_cs:.3}±{s_cs:.3}  {m_tau:.3}±{s_tau:.3}  {mae_str:>10}"
+        );
+    }
+
+    if let Some(path) = csv_out {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| format!("failed to create dir: {e}"))?;
+        }
+        fs::write(&path, &csv_rows)
+            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+        println!("\nWrote per-seed ablation results to {}", path.display());
+    }
+
+    Ok(())
+}
+
+fn mean_std(xs: &[f64]) -> (f64, f64) {
+    if xs.is_empty() {
+        return (0.0, 0.0);
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let n = xs.len() as f64;
+    let mean = xs.iter().sum::<f64>() / n;
+    let var = xs.iter().map(|&x| (x - mean) * (x - mean)).sum::<f64>() / n;
+    (mean, var.sqrt())
 }
 
 fn cmd_rank(args: &[String]) -> Result<(), String> {
@@ -357,8 +516,9 @@ fn print_usage() {
         "  solvmate train   --data <csv> --out <model.sm3> [--epochs 40] [--hidden {}] [--layers {}] [--lr 0.002] [--seed 42] [--f32]",
         def_cfg.hidden_dim, def_cfg.num_layers
     );
-    println!("  solvmate eval    --data <csv> --model <model.sm3> [--seed 42]");
-    println!("  solvmate rank    --model <model.sm3> --solute <SMILES> [--solvents \"ethanol,water,...\"] [--anchor \"ethanol=-1.2\"]");
+    println!("  solvmate eval     --data <csv> --model <model.sm3> [--seed 42]");
+    println!("  solvmate ablation --data <csv> [--epochs 40] [--hidden 96] [--layers 3] [--seeds 42,43,44] [--csv <out.csv>]");
+    println!("  solvmate rank     --model <model.sm3> --solute <SMILES> [--solvents \"ethanol,water,...\"] [--anchor \"ethanol=-1.2\"]");
     println!("  solvmate t-curve --model <model.sm3> --solute <SMILES> [--solvents \"ethanol,acetone\"] [--start -10] [--end 70] [--step 10]");
     println!("  solvmate version");
 }

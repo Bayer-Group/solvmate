@@ -40,11 +40,13 @@ All Solvmate 3.0 development lives inside `sm3/` as a modular Cargo workspace:
 sm3/
 ├── ROADMAP-SOLVMATE-3.MD
 ├── Cargo.toml                  # Workspace manifest
+├── public_domain_data/         # Verbatim BigSolDB 2.2 (Zenodo 22648301, CC-BY-4.0)
+├── experiments/                # Reproducible benchmarks, ablations & reference results
 ├── crates/
 │   ├── solvmate-chem/          # Pure-Rust chemistry core & solvent parser
 │   ├── solvmate-nn/            # Tensor, arena autograd, GNN, Accelerate/AMX, least-squares
 │   ├── solvmate-sketcher/      # Headless 2D small-molecule sketcher state machine & rules
-│   ├── solvmate-cli/           # Training, evaluation, fine-tuning, and CLI ranking
+│   ├── solvmate-cli/           # Training, evaluation, ablation, and CLI ranking
 │   └── solvmate-web/           # WASM frontend, Web Worker inference, SVG/Canvas UI
 └── web/                        # Thin static HTML/CSS/Worker shell (zero backend)
 ```

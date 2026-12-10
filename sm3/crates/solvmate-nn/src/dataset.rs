@@ -45,24 +45,35 @@ pub struct SoluteSplit {
 }
 
 /// Summary evaluation metrics on an unseen set of solutes.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct EvalMetrics {
     pub num_solutes: usize,
     pub num_ranked_solutes: usize,
+    pub num_cross_solvent_solutes: usize,
     pub num_observations: usize,
-    /// Mean per-solute Spearman rank correlation (calibrated pairwise + abs model).
+    // --- All conditions (solvents + temperatures) ---
+    /// Mean per-solute Spearman ρ (joint pairwise + abs-anchor least squares).
     pub mean_spearman: f64,
-    /// Median per-solute Spearman rank correlation.
     pub median_spearman: f64,
-    /// Mean per-solute Kendall's tau-b rank correlation.
     pub mean_kendall: f64,
-    /// Mean per-solute Spearman using the absolute head alone (baseline comparison).
+    /// Mean per-solute Spearman ρ using pure pairwise least-squares (`anchors = []`).
+    pub pair_only_spearman: f64,
+    /// Mean per-solute Spearman ρ using the absolute head alone.
     pub abs_only_spearman: f64,
-    /// Overall absolute `log10 S` MAE (mol/L).
+    // --- Distinct solvents near ambient temperature (298.15 ± 10 K, removes T monotonicity) ---
+    /// Mean cross-solvent Spearman ρ (joint pairwise + abs-anchor LS).
+    pub cross_solvent_spearman: f64,
+    pub cross_solvent_median_spearman: f64,
+    pub cross_solvent_kendall: f64,
+    /// Mean cross-solvent Spearman ρ using pure pairwise LS (`anchors = []`).
+    pub pair_only_cross_solvent_spearman: f64,
+    pub pair_only_cross_solvent_kendall: f64,
+    /// Mean cross-solvent Spearman ρ using the absolute head alone.
+    pub abs_only_cross_solvent_spearman: f64,
+    pub abs_only_cross_solvent_kendall: f64,
+    // --- Absolute regression accuracy (mol/L) ---
     pub abs_mae: f64,
-    /// Overall absolute `log10 S` RMSE (mol/L).
     pub abs_rmse: f64,
-    /// Overall absolute `log10 S` R².
     pub abs_r2: f64,
 }
 
@@ -372,8 +383,17 @@ pub fn evaluate_model(
     let z_solv_all = tape.data(z_solv_var).to_vec();
 
     let mut spears = Vec::new();
+    let mut pair_only_spears = Vec::new();
     let mut abs_spears = Vec::new();
     let mut kendalls = Vec::new();
+
+    let mut cs_spears = Vec::new();
+    let mut cs_kendalls = Vec::new();
+    let mut cs_pair_spears = Vec::new();
+    let mut cs_pair_kendalls = Vec::new();
+    let mut cs_abs_spears = Vec::new();
+    let mut cs_abs_kendalls = Vec::new();
+
     let mut all_y_true: Vec<f64> = Vec::new();
     let mut all_y_pred: Vec<f64> = Vec::new();
 
@@ -410,100 +430,85 @@ pub fn evaluate_model(
         all_y_true.extend_from_slice(&y_true);
         all_y_pred.extend_from_slice(&abs_preds);
 
-        // Compute pairwise + least-squares ranking correlation for solutes with >= 3 conditions
-        // (cap huge temperature grids to 48 representative points for fast O(N^2) pairwise eval)
+        // 1) Overall ranking (all solvents + temperatures, subsampled to <= 48 points)
         if n >= 3 {
             let step = (n / 48).max(1);
             let sub_idx: Vec<usize> = (0..n).step_by(step).take(48).collect();
-            let m = sub_idx.len();
-
-            if m >= 3 {
-                let num_pairs = m * (m - 1) / 2;
-                let row_dim = 3 * d + 4;
-                let mut ab_data = Vec::with_capacity(num_pairs * row_dim);
-                let mut ba_data = Vec::with_capacity(num_pairs * row_dim);
-                let mut pair_ij = Vec::with_capacity(num_pairs);
-
-                for i in 0..m {
-                    let oi = obs_list[sub_idx[i]];
-                    let ti = &t_feats[sub_idx[i] * 2..(sub_idx[i] + 1) * 2];
-                    let zi = &z_solv_all[oi.solvent_id * d..(oi.solvent_id + 1) * d];
-                    for j in (i + 1)..m {
-                        let oj = obs_list[sub_idx[j]];
-                        let tj = &t_feats[sub_idx[j] * 2..(sub_idx[j] + 1) * 2];
-                        let zj = &z_solv_all[oj.solvent_id * d..(oj.solvent_id + 1) * d];
-                        pair_ij.push((i, j));
-
-                        ab_data.extend_from_slice(z_solu);
-                        ab_data.extend_from_slice(zi);
-                        ab_data.extend_from_slice(zj);
-                        ab_data.extend_from_slice(ti);
-                        ab_data.extend_from_slice(tj);
-
-                        ba_data.extend_from_slice(z_solu);
-                        ba_data.extend_from_slice(zj);
-                        ba_data.extend_from_slice(zi);
-                        ba_data.extend_from_slice(tj);
-                        ba_data.extend_from_slice(ti);
-                    }
-                }
-
-                tape.clear();
-                let w1 = tape.param(&model.pair_fc1.weight);
-                let b1 = tape.param(&model.pair_fc1.bias);
-                let w2 = tape.param(&model.pair_fc2.weight);
-                let b2 = tape.param(&model.pair_fc2.bias);
-                let ab_v = tape.input(num_pairs, row_dim, ab_data);
-                let ba_v = tape.input(num_pairs, row_dim, ba_data);
-
-                let mm_ab1 = tape.matmul(ab_v, w1);
-                let h_ab1 = tape.add(mm_ab1, b1);
-                let act_ab = tape.silu(h_ab1);
-                let mm_ab2 = tape.matmul(act_ab, w2);
-                let phi_ab = tape.add(mm_ab2, b2);
-
-                let mm_ba1 = tape.matmul(ba_v, w1);
-                let h_ba1 = tape.add(mm_ba1, b1);
-                let act_ba = tape.silu(h_ba1);
-                let mm_ba2 = tape.matmul(act_ba, w2);
-                let phi_ba = tape.add(mm_ba2, b2);
-
-                let ab_vals = tape.data(phi_ab);
-                let ba_vals = tape.data(phi_ba);
-                let mut p_obs = Vec::with_capacity(num_pairs);
-                for (p_idx, &(i, j)) in pair_ij.iter().enumerate() {
-                    let delta =
-                        0.5 * f64::from(ab_vals[p_idx] - ba_vals[p_idx]) * f64::from(model.y_std);
-                    p_obs.push(PairwiseObs {
-                        idx_a: i,
-                        idx_b: j,
-                        delta_log_s: delta,
-                        weight: 1.0,
-                    });
-                }
-
-                let sub_abs: Vec<f64> = sub_idx.iter().map(|&idx| abs_preds[idx]).collect();
-                let anchors: Vec<AnchorObs> = sub_abs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &val)| AnchorObs {
-                        idx: i,
-                        log_s: val,
-                        weight: 0.25,
-                    })
-                    .collect();
-                let ranked = solve_least_squares(m, &p_obs, &anchors).unwrap_or_else(|| sub_abs.clone());
-                let sub_true: Vec<f64> = sub_idx.iter().map(|&idx| y_true[idx]).collect();
-
-                if let Some(rho) = spearman_rho(&sub_true, &ranked) {
+            if sub_idx.len() >= 3 {
+                let (joint_ranked, pair_ranked, sub_abs, sub_true) = score_subset(
+                    model,
+                    &mut tape,
+                    z_solu,
+                    &z_solv_all,
+                    obs_list,
+                    &t_feats,
+                    &abs_preds,
+                    &y_true,
+                    &sub_idx,
+                );
+                if let Some(rho) = spearman_rho(&sub_true, &joint_ranked) {
                     spears.push(rho);
+                }
+                if let Some(rho_p) = spearman_rho(&sub_true, &pair_ranked) {
+                    pair_only_spears.push(rho_p);
                 }
                 if let Some(rho_abs) = spearman_rho(&sub_true, &sub_abs) {
                     abs_spears.push(rho_abs);
                 }
-                if let Some(tau) = kendall_tau_b(&sub_true, &ranked) {
+                if let Some(tau) = kendall_tau_b(&sub_true, &joint_ranked) {
                     kendalls.push(tau);
                 }
+            }
+        }
+
+        // 2) Cross-solvent-only ranking: 1 observation per distinct solvent closest to 298.15 K
+        //    within [288.15 K, 308.15 K] (eliminates trivial temperature-monotonicity inflation).
+        let mut best_per_solvent: HashMap<usize, (usize, f32)> = HashMap::new();
+        for (idx, obs) in obs_list.iter().enumerate() {
+            let dt = (obs.temp_k - 298.15).abs();
+            if dt <= 10.0 {
+                let replace = best_per_solvent
+                    .get(&obs.solvent_id)
+                    .is_none_or(|&(_, best_dt)| dt < best_dt);
+                if replace {
+                    best_per_solvent.insert(obs.solvent_id, (idx, dt));
+                }
+            }
+        }
+        if best_per_solvent.len() >= 3 {
+            let mut cs_idx: Vec<usize> = best_per_solvent.values().map(|&(i, _)| i).collect();
+            cs_idx.sort_unstable();
+            if cs_idx.len() > 48 {
+                cs_idx.truncate(48);
+            }
+            let (joint_ranked, pair_ranked, sub_abs, sub_true) = score_subset(
+                model,
+                &mut tape,
+                z_solu,
+                &z_solv_all,
+                obs_list,
+                &t_feats,
+                &abs_preds,
+                &y_true,
+                &cs_idx,
+            );
+            if let Some(rho) = spearman_rho(&sub_true, &joint_ranked) {
+                cs_spears.push(rho);
+            }
+            if let Some(tau) = kendall_tau_b(&sub_true, &joint_ranked) {
+                cs_kendalls.push(tau);
+            }
+            if let Some(rho_p) = spearman_rho(&sub_true, &pair_ranked) {
+                cs_pair_spears.push(rho_p);
+            }
+            if let Some(tau_p) = kendall_tau_b(&sub_true, &pair_ranked) {
+                cs_pair_kendalls.push(tau_p);
+            }
+            if let Some(rho_a) = spearman_rho(&sub_true, &sub_abs) {
+                cs_abs_spears.push(rho_a);
+            }
+            if let Some(tau_a) = kendall_tau_b(&sub_true, &sub_abs) {
+                cs_abs_kendalls.push(tau_a);
             }
         }
     }
@@ -512,20 +517,132 @@ pub fn evaluate_model(
     let mean_spearman = mean_slice(&spears);
     let median_spearman = median_slice(&mut spears);
     let mean_kendall = mean_slice(&kendalls);
+    let pair_only_spearman = mean_slice(&pair_only_spears);
     let abs_only_spearman = mean_slice(&abs_spears);
+
+    let cross_solvent_spearman = mean_slice(&cs_spears);
+    let cross_solvent_median_spearman = median_slice(&mut cs_spears);
+    let cross_solvent_kendall = mean_slice(&cs_kendalls);
+    let pair_only_cross_solvent_spearman = mean_slice(&cs_pair_spears);
+    let pair_only_cross_solvent_kendall = mean_slice(&cs_pair_kendalls);
+    let abs_only_cross_solvent_spearman = mean_slice(&cs_abs_spears);
+    let abs_only_cross_solvent_kendall = mean_slice(&cs_abs_kendalls);
 
     EvalMetrics {
         num_solutes: solute_ids.len(),
         num_ranked_solutes: spears.len(),
+        num_cross_solvent_solutes: cs_spears.len(),
         num_observations: all_y_true.len(),
         mean_spearman,
         median_spearman,
         mean_kendall,
+        pair_only_spearman,
         abs_only_spearman,
+        cross_solvent_spearman,
+        cross_solvent_median_spearman,
+        cross_solvent_kendall,
+        pair_only_cross_solvent_spearman,
+        pair_only_cross_solvent_kendall,
+        abs_only_cross_solvent_spearman,
+        abs_only_cross_solvent_kendall,
         abs_mae,
         abs_rmse,
         abs_r2,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn score_subset(
+    model: &SolvmateModel,
+    tape: &mut Tape,
+    z_solu: &[f32],
+    z_solv_all: &[f32],
+    obs_list: &[Observation],
+    t_feats: &[f32],
+    abs_preds: &[f64],
+    y_true: &[f64],
+    sub_idx: &[usize],
+) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+    let d = model.config.hidden_dim;
+    let m = sub_idx.len();
+    let num_pairs = m * (m - 1) / 2;
+    let row_dim = 3 * d + 4;
+    let mut ab_data = Vec::with_capacity(num_pairs * row_dim);
+    let mut ba_data = Vec::with_capacity(num_pairs * row_dim);
+    let mut pair_ij = Vec::with_capacity(num_pairs);
+
+    for i in 0..m {
+        let oi = obs_list[sub_idx[i]];
+        let ti = &t_feats[sub_idx[i] * 2..(sub_idx[i] + 1) * 2];
+        let zi = &z_solv_all[oi.solvent_id * d..(oi.solvent_id + 1) * d];
+        for j in (i + 1)..m {
+            let oj = obs_list[sub_idx[j]];
+            let tj = &t_feats[sub_idx[j] * 2..(sub_idx[j] + 1) * 2];
+            let zj = &z_solv_all[oj.solvent_id * d..(oj.solvent_id + 1) * d];
+            pair_ij.push((i, j));
+
+            ab_data.extend_from_slice(z_solu);
+            ab_data.extend_from_slice(zi);
+            ab_data.extend_from_slice(zj);
+            ab_data.extend_from_slice(ti);
+            ab_data.extend_from_slice(tj);
+
+            ba_data.extend_from_slice(z_solu);
+            ba_data.extend_from_slice(zj);
+            ba_data.extend_from_slice(zi);
+            ba_data.extend_from_slice(tj);
+            ba_data.extend_from_slice(ti);
+        }
+    }
+
+    tape.clear();
+    let w1 = tape.param(&model.pair_fc1.weight);
+    let b1 = tape.param(&model.pair_fc1.bias);
+    let w2 = tape.param(&model.pair_fc2.weight);
+    let b2 = tape.param(&model.pair_fc2.bias);
+    let ab_v = tape.input(num_pairs, row_dim, ab_data);
+    let ba_v = tape.input(num_pairs, row_dim, ba_data);
+
+    let mm_ab1 = tape.matmul(ab_v, w1);
+    let h_ab1 = tape.add(mm_ab1, b1);
+    let act_ab = tape.silu(h_ab1);
+    let mm_ab2 = tape.matmul(act_ab, w2);
+    let phi_ab = tape.add(mm_ab2, b2);
+
+    let mm_ba1 = tape.matmul(ba_v, w1);
+    let h_ba1 = tape.add(mm_ba1, b1);
+    let act_ba = tape.silu(h_ba1);
+    let mm_ba2 = tape.matmul(act_ba, w2);
+    let phi_ba = tape.add(mm_ba2, b2);
+
+    let ab_vals = tape.data(phi_ab);
+    let ba_vals = tape.data(phi_ba);
+    let mut p_obs = Vec::with_capacity(num_pairs);
+    for (p_idx, &(i, j)) in pair_ij.iter().enumerate() {
+        let delta = 0.5 * f64::from(ab_vals[p_idx] - ba_vals[p_idx]) * f64::from(model.y_std);
+        p_obs.push(PairwiseObs {
+            idx_a: i,
+            idx_b: j,
+            delta_log_s: delta,
+            weight: 1.0,
+        });
+    }
+
+    let sub_abs: Vec<f64> = sub_idx.iter().map(|&idx| abs_preds[idx]).collect();
+    let sub_true: Vec<f64> = sub_idx.iter().map(|&idx| y_true[idx]).collect();
+    let anchors: Vec<AnchorObs> = sub_abs
+        .iter()
+        .enumerate()
+        .map(|(i, &val)| AnchorObs {
+            idx: i,
+            log_s: val,
+            weight: 0.25,
+        })
+        .collect();
+    let joint_ranked =
+        solve_least_squares(m, &p_obs, &anchors).unwrap_or_else(|| sub_abs.clone());
+    let pair_ranked = solve_least_squares(m, &p_obs, &[]).unwrap_or_else(|| vec![0.0; m]);
+    (joint_ranked, pair_ranked, sub_abs, sub_true)
 }
 
 fn mean_slice(xs: &[f64]) -> f64 {

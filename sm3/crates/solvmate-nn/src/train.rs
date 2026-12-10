@@ -155,8 +155,22 @@ pub fn train_model(
 
         if should_eval {
             let val_m = evaluate_model(&model, dataset, &split.val_solutes);
-            // Selection objective balances ranking Spearman (primary) and absolute accuracy
-            let score = val_m.mean_spearman - 0.15 * val_m.abs_mae;
+            // Fair per-mode best-checkpoint selection criterion:
+            let score = if config.pair_loss_weight <= 0.0 {
+                // Pure Absolute mode: evaluate strictly via absolute head
+                f64::midpoint(val_m.abs_only_spearman, val_m.abs_only_cross_solvent_spearman)
+                    - 0.15 * val_m.abs_mae
+            } else if config.abs_loss_weight <= 0.0 {
+                // Pure Relative mode: evaluate strictly via pure pairwise least-squares
+                f64::midpoint(
+                    val_m.pair_only_spearman,
+                    val_m.pair_only_cross_solvent_spearman,
+                )
+            } else {
+                // Joint mode: evaluate via joint pairwise + abs-anchor least-squares
+                f64::midpoint(val_m.mean_spearman, val_m.cross_solvent_spearman)
+                    - 0.15 * val_m.abs_mae
+            };
             let mut marker = "";
             if score > best_score {
                 best_score = score;
@@ -165,19 +179,27 @@ pub fn train_model(
                 best_model = model.clone();
                 marker = " *best*";
             }
+            let (disp_all, disp_cs) = if config.pair_loss_weight <= 0.0 {
+                (val_m.abs_only_spearman, val_m.abs_only_cross_solvent_spearman)
+            } else if config.abs_loss_weight <= 0.0 {
+                (
+                    val_m.pair_only_spearman,
+                    val_m.pair_only_cross_solvent_spearman,
+                )
+            } else {
+                (val_m.mean_spearman, val_m.cross_solvent_spearman)
+            };
             on_log(&format!(
-                "epoch {:>3}/{:<3} ({:.2}s, lr={:.1e}) | train abs={:.3} pair={:.3} | val rho={:.3} (med={:.3}, tau={:.3}) abs_MAE={:.3} R2={:.3}{marker}",
+                "epoch {:>3}/{:<3} ({:.2}s, lr={:.1e}) | train abs={:.3} pair={:.3} | val all_rho={:.3} cross_solv_rho={:.3} abs_MAE={:.3}{marker}",
                 epoch,
                 config.epochs,
                 ep_sec,
                 opt.config.lr,
                 ep_abs,
                 ep_pair,
-                val_m.mean_spearman,
-                val_m.median_spearman,
-                val_m.mean_kendall,
+                disp_all,
+                disp_cs,
                 val_m.abs_mae,
-                val_m.abs_r2,
             ));
         } else {
             on_log(&format!(
@@ -190,14 +212,13 @@ pub fn train_model(
     let test_metrics = evaluate_model(&best_model, dataset, &split.test_solutes);
     let elapsed_secs = start_all.elapsed().as_secs_f64();
     on_log(&format!(
-        "\nDone in {:.1}s (best epoch {best_epoch}) | TEST rho={:.3} (med={:.3}, tau={:.3}, abs-only rho={:.3}) | abs_MAE={:.3} RMSE={:.3} R2={:.3}",
+        "\nDone in {:.1}s (best epoch {best_epoch}) | TEST all_rho={:.3} cross_solv_rho={:.3} (pair_only={:.3}, abs_only={:.3}) | abs_MAE={:.3} R2={:.3}",
         elapsed_secs,
         test_metrics.mean_spearman,
-        test_metrics.median_spearman,
-        test_metrics.mean_kendall,
-        test_metrics.abs_only_spearman,
+        test_metrics.cross_solvent_spearman,
+        test_metrics.pair_only_cross_solvent_spearman,
+        test_metrics.abs_only_cross_solvent_spearman,
         test_metrics.abs_mae,
-        test_metrics.abs_rmse,
         test_metrics.abs_r2,
     ));
 
