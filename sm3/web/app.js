@@ -118,6 +118,9 @@ const el = {
   statusPill: document.getElementById("status-pill"),
   footerModel: document.getElementById("footer-model-info"),
   modelFileInput: document.getElementById("model-file-input"),
+  inputsRow: document.getElementById("inputs-row"),
+  sketcherCard: document.getElementById("sketcher-card"),
+  btnToggleSketcher: document.getElementById("btn-toggle-sketcher"),
   canvas: document.getElementById("sketcher-canvas"),
   zoomIndicator: document.getElementById("zoom-indicator"),
   smilesInput: document.getElementById("smiles-input"),
@@ -148,6 +151,7 @@ const el = {
   resultsError: document.getElementById("results-error"),
   resultsMeta: document.getElementById("results-meta"),
   rankingEmpty: document.getElementById("ranking-empty"),
+  rankingResultsGrid: document.getElementById("ranking-results-grid"),
   rankingChartWrap: document.getElementById("ranking-chart-wrap"),
   rankingSvgHost: document.getElementById("ranking-svg-host"),
   rankingTooltip: document.getElementById("ranking-tooltip"),
@@ -211,6 +215,7 @@ function setStatus(kind, text) {
 // --- Coordinate Transforms & Canvas Rendering ---
 function resizeCanvas() {
   const rect = el.canvas.getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10) return;
   const dpr = window.devicePixelRatio || 1;
   const w = Math.max(300, Math.floor(rect.width));
   const h = Math.max(300, Math.floor(rect.height));
@@ -544,8 +549,7 @@ function renderRanking() {
   if (!lastRankResult) return;
   const { solute, results, anchors_used, errors, elapsed_ms } = lastRankResult;
   el.rankingEmpty.style.display = "none";
-  el.rankingChartWrap.style.display = "block";
-  el.rankingTableWrap.style.display = "block";
+  el.rankingResultsGrid.style.display = "grid";
   el.btnExportCsv.disabled = false;
   el.btnExportSvg.disabled = false;
 
@@ -746,8 +750,8 @@ function renderTCurve() {
   const minT = temps_c[0];
   const maxT = Math.max(minT + 1, temps_c[temps_c.length - 1]);
 
-  const width = 680;
-  const height = 340;
+  const width = 920;
+  const height = 350;
   const padL = 66;
   const padR = 24;
   const padT = 24;
@@ -1033,6 +1037,37 @@ function wireEvents() {
   });
 
   // Top sketcher buttons
+  const setSketcherCollapsed = (collapsed) => {
+    el.sketcherCard.classList.toggle("collapsed", collapsed);
+    el.inputsRow.classList.toggle("sketcher-collapsed", collapsed);
+    el.btnToggleSketcher.textContent = collapsed ? "Show Sketcher" : "Hide Sketcher";
+    el.btnToggleSketcher.setAttribute("aria-expanded", String(!collapsed));
+    try {
+      localStorage.setItem("solvmate3_sketcher_collapsed", collapsed ? "1" : "0");
+    } catch {
+      // Ignore storage errors
+    }
+    if (!collapsed) {
+      requestAnimationFrame(() => {
+        resizeCanvas();
+        fitViewToMolecule();
+      });
+    }
+  };
+
+  el.btnToggleSketcher.addEventListener("click", () => {
+    const nextCollapsed = !el.sketcherCard.classList.contains("collapsed");
+    setSketcherCollapsed(nextCollapsed);
+  });
+
+  try {
+    if (localStorage.getItem("solvmate3_sketcher_collapsed") === "1") {
+      setSketcherCollapsed(true);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+
   el.btnUndo.addEventListener("click", () => {
     wasm.sketcher_undo();
     applySketcherState(readWasmOutput());

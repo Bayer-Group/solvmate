@@ -26,12 +26,15 @@
   </header>
 
   <main class="workspace">
-    <!-- LEFT COLUMN: 2D Molecule Sketcher -->
-    <section class="col">
-      <div class="card">
+    <!-- TOP ROW: Molecule Sketcher + Candidate Solvents (balanced heights; sketcher collapsible) -->
+    <section id="inputs-row" class="inputs-row">
+      <div id="sketcher-card" class="card sketcher-card">
         <div class="card-head">
-          <h2 class="card-title">Molecule Sketcher</h2>
           <div class="btn-group">
+            <h2 class="card-title">Molecule Sketcher</h2>
+            <button id="btn-toggle-sketcher" class="sm" aria-expanded="true" title="Collapse or expand the 2D drawing canvas">Hide Sketcher</button>
+          </div>
+          <div class="btn-group sketcher-only">
             <button id="btn-undo" class="sm" title="Undo (Ctrl/Cmd+Z)" disabled>Undo</button>
             <button id="btn-redo" class="sm" title="Redo (Ctrl/Cmd+Y)" disabled>Redo</button>
             <button id="btn-fit" class="sm" title="Center and fit molecule in viewport">Fit</button>
@@ -40,7 +43,8 @@
           </div>
         </div>
 
-        <div class="sketcher-stage">
+        <div class="sketcher-collapsible">
+          <div class="sketcher-stage">
           <aside class="tool-rail" aria-label="Drawing tools">
             <button class="tool-btn" data-tool="0:0" title="Select / Box-Select / Move">
               <svg viewBox="0 0 24 24"><path d="M5 3l6 17 2.5-6.5L20 11z"/></svg>
@@ -109,6 +113,7 @@
             <button class="sm" data-tool="4:14">Si</button>
           </div>
         </div>
+        </div>
 
         <div class="smiles-bar">
           <label for="smiles-input" class="strip-label">SMILES</label>
@@ -124,11 +129,8 @@
           <span class="prop-item">HBD / HBA: <strong id="prop-hb">0 / 0</strong></span>
         </div>
       </div>
-    </section>
 
-    <!-- RIGHT COLUMN: Solvents & Predictions -->
-    <section class="col">
-      <div class="card">
+      <div id="solvents-card" class="card solvents-card">
         <div class="card-head">
           <h2 class="card-title">Candidate Solvents &amp; Mixtures</h2>
           <div class="btn-group">
@@ -170,7 +172,10 @@
           </div>
         </div>
       </div>
+    </section>
 
+    <!-- BOTTOM FULL-WIDTH ROW: Predictions & Visualizations -->
+    <section class="results-section">
       <div class="card">
         <div class="card-head">
           <div class="tabs" role="tablist">
@@ -200,26 +205,28 @@
             <div id="ranking-empty" class="empty-state">
               Draw a molecule or paste a SMILES string and click <strong>Predict Ranking</strong>.
             </div>
-            <div id="ranking-chart-wrap" class="chart-box" style="display:none">
-              <div id="ranking-svg-host"></div>
-              <div id="ranking-tooltip" class="chart-tooltip"></div>
-            </div>
-            <div id="ranking-table-wrap" class="table-wrap" style="display:none">
-              <table>
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Solvent</th>
-                    <th class="num">T (°C)</th>
-                    <th class="num">log S</th>
-                    <th class="num">mg/mL</th>
-                    <th class="num" title="Predicted apparent enthalpy of solution at 25 °C">ΔH<sub>sol</sub> (kJ/mol)</th>
-                    <th class="num">Raw Abs</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody id="ranking-tbody"></tbody>
-              </table>
+            <div id="ranking-results-grid" class="ranking-grid" style="display:none">
+              <div id="ranking-chart-wrap" class="chart-box">
+                <div id="ranking-svg-host"></div>
+                <div id="ranking-tooltip" class="chart-tooltip"></div>
+              </div>
+              <div id="ranking-table-wrap" class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Solvent</th>
+                      <th class="num">T (°C)</th>
+                      <th class="num">log S</th>
+                      <th class="num">mg/mL</th>
+                      <th class="num" title="Predicted apparent enthalpy of solution at 25 °C">ΔH<sub>sol</sub> (kJ/mol)</th>
+                      <th class="num">Raw Abs</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ranking-tbody"></tbody>
+                </table>
+              </div>
             </div>
           </div>
 
