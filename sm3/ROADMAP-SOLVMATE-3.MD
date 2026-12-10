@@ -7,7 +7,7 @@
 ### Core Goals
 * **Single-language consistency:** Training, inference, featurization, CLI, and browser frontend share the exact same Rust crates — eliminating train/serve skew by construction.
 * **Zero-backend, zero-install web app:** Everything runs client-side in the browser (WASM + Web Worker) and can be hosted as static files (e.g., GitHub Pages) or opened offline/air-gapped. Proprietary pharmaceutical structures never leave the user's machine.
-* **Eliminate fragile & risky dependencies:** No Docker, Conda, Python runtime, unmaintained `dgllife`/DGL, RDKit C++ bindings, Java/OpenJDK + OPSIN JAR, or 22 MB React/Ketcher bundles.
+* **Eliminate fragile & risky dependencies:** No Docker, Conda, Python runtime, unmaintained `dgllife`/DGL, RDKit C++ bindings, Java/OpenJDK + OPSIN JAR, or multi-MB third-party JS/React editor bundles.
 * **Compile-time safety & auditability:** Strong static typing, explicit error handling, no `eval()` or shell-out subprocesses, and minimal supply-chain surface.
 * **Fast local training on MacBook (Apple Silicon):** Leverage macOS's built-in `Accelerate.framework` (`cblas_sgemm` on Apple AMX) via ~15 lines of `extern "C"` FFI — zero external Cargo crates — with a pure-Rust fallback for WASM, Linux, and Windows.
 
@@ -27,7 +27,7 @@ A review of the existing repository (`src/solvmate`, `sm2`, `cosmonaut`) identif
 ### Engineering, Security & Distribution Fixes
 * Consolidate the three diverging codebases (V1, V2, `cosmonaut`) into one clean workspace.
 * Remove undeclared dependencies (e.g., `smal`), unmaintained ML frameworks (`dgllife`/DGL), committed multi-MB binaries/JARs, unpinned CDN scripts (`unpkg.com`), `eval()`, and `shell=True` subprocess calls.
-* Build automated testing (unit tests, finite-difference gradient checks, Ketcher-derived sketcher behavioral tests, CI) from day one.
+* Build automated testing (unit tests, finite-difference gradient checks, sketcher behavioral tests, CI) from day one.
 * Provide structured outputs (JSON/CSV/API + CLI + interactive UI), not just static server-rendered Matplotlib SVGs.
 
 ---
@@ -57,7 +57,7 @@ sm3/
 | :--- | :---: | :--- |
 | `solvmate-chem` | 2,000 – 3,000 | OpenSMILES parser/writer, sanitization, valence, Hückel aromaticity, ring & stereo perception, graph featurizer, Molfile V2000 I/O, embedded solvent/synonym/mixture/temperature parser |
 | `solvmate-nn` | 1,800 – 2,500 | `Tensor`, tiled `matmul` + `Accelerate` `cblas_sgemm` FFI, arena reverse-mode autograd (`~15` ops), lean GNN (`GINEConv` / `D-MPNN` + gated attention readout), Siamese pairwise + absolute models, AdamW, `std::thread::scope` batching, least-squares solver, binary checkpoint I/O, finite-difference gradient tests |
-| `solvmate-sketcher` | 3,000 – 4,500 *(+800–1,500 with SMILES→2D layout)* | Headless 2D editor state machine (`Event -> Vec<DrawCmd>`), hit-testing, angle snapping, ring fusion, stereo wedges → OpenSMILES, undo/redo, V2000 paste, Ketcher behavioral test suite |
+| `solvmate-sketcher` | 3,000 – 4,500 *(+800–1,500 with SMILES→2D layout)* | Headless 2D editor state machine (`Event -> Vec<DrawCmd>`), hit-testing, angle snapping, ring fusion, stereo wedges → OpenSMILES, undo/redo, V2000 paste, behavioral rule test suite |
 | `solvmate-web` & `solvmate-cli` | 700 – 1,200 | WASM bindings, Web Worker runner, interactive SVG bar/T-curve charts, Canvas2D/SVG sketcher renderer, CLI subcommands |
 
 ---
@@ -82,9 +82,9 @@ sm3/
 * Replace the 12 MB OPSIN JAR + OpenJDK runtime with an embedded Rust dictionary of ~500–2,000 common organic solvents, IUPAC names, English/German variants, and lab abbreviations (`THF`, `DMSO`, `EtOAc`, `ACN`, `MTBE`, etc., <50 KB compressed), plus a structured parser for mixtures (`EtOH / Water 1:1`), ratios, temperatures (`50C`, `323K`), and direct SMILES fallback.
 
 ### C. Spec-Driven 2D Molecule Sketcher (`solvmate-sketcher`)
-Rather than rebuilding all of Ketcher (~150k+ LOC with reactions, polymers, R-groups), scope strictly to **single small-molecule drawing & editing** using a behavioral specification derived from Ketcher:
+Scope strictly to **single small-molecule drawing & editing** using an explicit behavioral specification (`SKETCHER_SPEC.md`, rules `R1`–`R27`):
 * **Architecture:** Pure headless state machine `EditorState::handle(InputEvent) -> Vec<DrawCmd>` decoupled from the thin Canvas2D/SVG browser shim so ~95% of interaction rules run as fast deterministic `cargo test`s.
-* **Essential "feels-like-Ketcher" UX rules to encode in the spec:**
+* **Core 2D small-molecule UX rules encoded in the spec:**
   1. Ghost previews on hover before clicking (bonds & ring templates).
   2. Smart sprout angles (120° on degree-1 atoms, outward reflex bisector on degree-2, widest angular gap on degree-3).
   3. Mouse-side ring fusion when hovering a ring template over an existing bond.
@@ -126,7 +126,7 @@ Rather than rebuilding all of Ketcher (~150k+ LOC with reactions, polymers, R-gr
 - [ ] Export compact `f16` binary checkpoints and verify numerical parity between native Rust and `wasm32`.
 
 ### Phase 4 — `solvmate-sketcher` (Spec-Driven 2D Editor)
-- [ ] Audit Ketcher in the browser and document the complete set of small-molecule editing behavioral rules (clicks, drags, hovers, templates, fusion, shortcuts, undo/redo, copy/paste).
+- [ ] Document the complete set of small-molecule editing behavioral rules (clicks, drags, hovers, templates, fusion, shortcuts, undo/redo, copy/paste).
 - [ ] Implement headless `EditorState` + geometry/snapping/ring-fusion engine + 2D stereo → OpenSMILES export.
 - [ ] Encode all behavioral rules as automated headless `cargo test`s.
 - [ ] Implement thin Canvas2D/SVG renderer in `solvmate-web` and verify visual/pointer parity in browser smoke tests.

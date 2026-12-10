@@ -1,4 +1,4 @@
-//! Headless 2D small-molecule editor state machine implementing Ketcher rules **R1–R27**.
+//! Headless 2D small-molecule editor state machine implementing specification rules **R1–R27**.
 
 use std::f64::consts::PI;
 

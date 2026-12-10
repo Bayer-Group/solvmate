@@ -1,6 +1,6 @@
 # Solvmate 3.0 2D Molecule Sketcher — Behavioral Specification
 
-This specification defines the small-molecule editing rules for `solvmate-sketcher`, derived from standard Ketcher / ChemDraw workflows and verified deterministically via headless tests in `tests/ketcher_rules.rs`.
+This specification defines the small-molecule editing rules for `solvmate-sketcher`, verified deterministically via headless tests in `tests/sketcher_rules.rs`.
 
 ## Coordinate & Snapping Rules
 * **R1 — Standard bond length:** Default bond length is `40.0` world units; atom hit radius `14.0`, bond hit radius `9.0`.
@@ -42,5 +42,5 @@ This specification defines the small-molecule editing rules for `solvmate-sketch
 
 ## Chemistry Interop
 * **R25 — Export to `Molecule` & SMILES:** Exports a perceived `solvmate_chem::Molecule` and canonical SMILES (including 2D wedge/hash → `@`/`@@` chirality).
-* **R26 — Molfile V2000 import/export:** Imports ChemDraw/PubChem V2000 files (auto-scaling/centering to `BOND_LEN`) and exports V2000 with exact 2D coordinates.
+* **R26 — Molfile V2000 import/export:** Imports standard MDL V2000 Molfiles (auto-scaling/centering to `BOND_LEN`) and exports V2000 with exact 2D coordinates.
 * **R27 — SMILES → 2D coordinate layout:** Pasting a SMILES string lays out chains, branches, and fused/spiro ring systems cleanly onto the canvas for interactive editing.

@@ -1,6 +1,6 @@
 //! Pure-Rust skeletal 2D renderer producing platform-agnostic [`DrawCmd`] primitives.
 //!
-//! Enforces Ketcher/ChemDraw rendering rules **R21–R24**:
+//! Enforces skeletal 2D rendering rules **R21–R24**:
 //! - Implicit carbons on neutral degree >= 2 non-collinear vertices
 //! - Left/right implicit hydrogen orientation (`HO` vs `OH`, `H2N` vs `NH2`)
 //! - Inward-offset, shortened ring double bonds

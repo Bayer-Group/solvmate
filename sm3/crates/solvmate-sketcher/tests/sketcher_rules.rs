@@ -1,4 +1,4 @@
-//! Headless behavioral verification suite for Ketcher rules R1–R27 (`SKETCHER_SPEC.md`).
+//! Headless behavioral verification suite for sketcher rules R1–R27 (`SKETCHER_SPEC.md`).
 
 #![allow(clippy::expect_used, clippy::panic)]
 
