@@ -40,7 +40,7 @@ roadmap/
 ├── v3.0/
 │   └── Rewrite in Rust, including many UI enhancements and a hardened
 │       security model (complete sandbox, no dependencies).
-├── v3.1/
+├── * v3.1 (current version)/
 │   └── More physically accurate temperature following using the
 │       Apelblat model.
 └── v3.2 (planned)/
