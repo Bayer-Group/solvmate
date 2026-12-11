@@ -1339,7 +1339,10 @@ async function boot() {
 
   try {
     // 1. Load main-thread WASM for instant sketching & solvent validation
-    const resp = await fetch(WASM_URL);
+    const wasmHref = new URL(WASM_URL, import.meta.url).href;
+    const modelHref = new URL(MODEL_URL, import.meta.url).href;
+    const workerHref = new URL("./worker.js", import.meta.url);
+    const resp = await fetch(wasmHref);
     if (!resp.ok) {
       throw new Error(`HTTP ${resp.status} loading ${WASM_URL}`);
     }
@@ -1354,7 +1357,7 @@ async function boot() {
     applySketcherState(readWasmOutput(), { syncSmiles: true, fit: true });
 
     // 2. Boot Web Worker for non-blocking neural inference + CacheStorage weight caching
-    worker = new Worker("./worker.js", { type: "module" });
+    worker = new Worker(workerHref, { type: "module" });
     const failAllPending = (msg) => {
       for (const [, entry] of pendingWorker) {
         entry.reject(new Error(msg));
@@ -1382,8 +1385,8 @@ async function boot() {
     };
 
     const { version, modelInfo, modelError, superseded } = await callWorker("init", {
-      wasmUrl: new URL(WASM_URL, window.location.href).href,
-      modelUrl: new URL(MODEL_URL, window.location.href).href,
+      wasmUrl: wasmHref,
+      modelUrl: modelHref,
     });
 
     if (superseded) {
