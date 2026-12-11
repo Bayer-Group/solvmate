@@ -63,15 +63,12 @@ Limitations that are currently known:
   and DMF often occupy the top rank, even for highly unpolar compounds.
 - Very similar solvents are hard to differentiate (e.g. 2-propanol vs. 1-propanol vs. 1-butanol)
 - Salts / charged groups are heavily underrepresented in the training data, and typically very large
-  errors are observed here.[^A]
+  errors are observed here.
 - Only works well for drug-like compounds.
 
 > In case any other limitations/bugs are found, please file an issue in the github repository here:
 > https://github.com/Bayer-Group/solvmate/issues
 > or contact us by email otherwise (see publications for contact information). 
-
-[^A]: This is really mostly a limitation coming from the limited available data. We would be very happy to hear from (publically available) organic solubility datasets with charged solutes, and
-would readily integrate them into training of the models.
 
 
 
