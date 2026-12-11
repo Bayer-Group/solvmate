@@ -1,0 +1,6 @@
+[alias]
+# Build the zero-dependency WASM module for the static browser frontend:
+wasm = "build --offline --profile wasm-release --target wasm32-unknown-unknown -p solvmate-web"
+# Run all workspace tests strictly offline (enforces zero external fetches):
+test-all = "test --offline --workspace"
+check-all = "check --offline --workspace --all-targets"

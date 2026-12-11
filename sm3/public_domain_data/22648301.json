@@ -1,0 +1,405 @@
+{
+  "access": {
+    "embargo": {
+      "active": false,
+      "reason": null
+    },
+    "files": "public",
+    "record": "public",
+    "status": "open"
+  },
+  "created": "2026-09-07T18:20:27.301842+00:00",
+  "custom_fields": {},
+  "deletion_status": {
+    "is_deleted": false,
+    "status": "P"
+  },
+  "files": {
+    "count": 5,
+    "enabled": true,
+    "entries": {
+      "BigSolDBv2.2.csv": {
+        "access": {
+          "hidden": false
+        },
+        "checksum": "md5:a1e12ae9575319ac4f89fea6a63a6422",
+        "ext": "csv",
+        "id": "98dd2bfa-7462-4996-99dd-f2c7428f9b0e",
+        "key": "BigSolDBv2.2.csv",
+        "links": {
+          "content": "https://zenodo.org/api/records/22648301/files/BigSolDBv2.2.csv/content",
+          "self": "https://zenodo.org/api/records/22648301/files/BigSolDBv2.2.csv"
+        },
+        "metadata": {},
+        "mimetype": "text/csv",
+        "size": 24678209,
+        "storage_class": "L"
+      },
+      "BigSolDBv2.2_densities.csv": {
+        "access": {
+          "hidden": false
+        },
+        "checksum": "md5:059ae2deadb2ad1523fd4e24b2c88133",
+        "ext": "csv",
+        "id": "5eb1de53-1038-416a-a752-63ac1d918f8f",
+        "key": "BigSolDBv2.2_densities.csv",
+        "links": {
+          "content": "https://zenodo.org/api/records/22648301/files/BigSolDBv2.2_densities.csv/content",
+          "self": "https://zenodo.org/api/records/22648301/files/BigSolDBv2.2_densities.csv"
+        },
+        "metadata": {},
+        "mimetype": "text/csv",
+        "size": 120029,
+        "storage_class": "L"
+      },
+      "BigSolDBv2.2_gamma.csv": {
+        "access": {
+          "hidden": false
+        },
+        "checksum": "md5:ea4f654ce347b69218a4dc22755ea5ac",
+        "ext": "csv",
+        "id": "5b3b26d6-37dc-4c38-9ff2-c0b602be1bfe",
+        "key": "BigSolDBv2.2_gamma.csv",
+        "links": {
+          "content": "https://zenodo.org/api/records/22648301/files/BigSolDBv2.2_gamma.csv/content",
+          "self": "https://zenodo.org/api/records/22648301/files/BigSolDBv2.2_gamma.csv"
+        },
+        "metadata": {},
+        "mimetype": "text/csv",
+        "size": 12728567,
+        "storage_class": "L"
+      },
+      "BigSolDBv2.2_methods.csv": {
+        "access": {
+          "hidden": false
+        },
+        "checksum": "md5:4e7a688055d0e8ebf4c8c3a202b29b7c",
+        "ext": "csv",
+        "id": "974bcb87-803c-4628-804e-5d4b0ae7f63c",
+        "key": "BigSolDBv2.2_methods.csv",
+        "links": {
+          "content": "https://zenodo.org/api/records/22648301/files/BigSolDBv2.2_methods.csv/content",
+          "self": "https://zenodo.org/api/records/22648301/files/BigSolDBv2.2_methods.csv"
+        },
+        "metadata": {},
+        "mimetype": "text/csv",
+        "size": 164212,
+        "storage_class": "L"
+      },
+      "BigSolDBv2.2_solid_forms.csv": {
+        "access": {
+          "hidden": false
+        },
+        "checksum": "md5:3a077abad5373f52341f7915a9a38757",
+        "ext": "csv",
+        "id": "48aacf12-2042-4ae3-bd08-f3593ada68f6",
+        "key": "BigSolDBv2.2_solid_forms.csv",
+        "links": {
+          "content": "https://zenodo.org/api/records/22648301/files/BigSolDBv2.2_solid_forms.csv/content",
+          "self": "https://zenodo.org/api/records/22648301/files/BigSolDBv2.2_solid_forms.csv"
+        },
+        "metadata": {},
+        "mimetype": "text/csv",
+        "size": 429267,
+        "storage_class": "L"
+      }
+    },
+    "order": [],
+    "total_bytes": 38120284
+  },
+  "id": "22648301",
+  "is_draft": false,
+  "is_published": true,
+  "links": {
+    "access": "https://zenodo.org/api/records/22648301/access",
+    "access_grants": "https://zenodo.org/api/records/22648301/access/grants",
+    "access_links": "https://zenodo.org/api/records/22648301/access/links",
+    "access_request": "https://zenodo.org/api/records/22648301/access/request",
+    "access_users": "https://zenodo.org/api/records/22648301/access/users",
+    "communities": "https://zenodo.org/api/records/22648301/communities",
+    "communities-suggestions": "https://zenodo.org/api/records/22648301/communities-suggestions",
+    "doi": "https://doi.org/10.5281/zenodo.22648301",
+    "draft": "https://zenodo.org/api/records/22648301/draft",
+    "file_modification": "https://zenodo.org/api/records/22648301/file-modification",
+    "files": "https://zenodo.org/api/records/22648301/files",
+    "latest": "https://zenodo.org/api/records/22648301/versions/latest",
+    "latest_html": "https://zenodo.org/records/22648301/latest",
+    "media_files": "https://zenodo.org/api/records/22648301/media-files",
+    "parent": "https://zenodo.org/api/records/15094978",
+    "parent_doi": "https://doi.org/10.5281/zenodo.15094978",
+    "parent_doi_html": "https://zenodo.org/doi/10.5281/zenodo.15094978",
+    "parent_html": "https://zenodo.org/records/15094978",
+    "preview_html": "https://zenodo.org/records/22648301?preview=1",
+    "quota_increase": "https://zenodo.org/api/records/22648301/quota-increase",
+    "request_deletion": "https://zenodo.org/api/records/22648301/request-deletion",
+    "requests": "https://zenodo.org/api/records/22648301/requests",
+    "reserve_doi": "https://zenodo.org/api/records/22648301/draft/pids/doi",
+    "self": "https://zenodo.org/api/records/22648301",
+    "self_doi": "https://doi.org/10.5281/zenodo.22648301",
+    "self_doi_html": "https://zenodo.org/doi/10.5281/zenodo.22648301",
+    "self_html": "https://zenodo.org/records/22648301",
+    "self_iiif_manifest": "https://zenodo.org/api/iiif/record:22648301/manifest",
+    "self_iiif_sequence": "https://zenodo.org/api/iiif/record:22648301/sequence/default",
+    "versions": "https://zenodo.org/api/records/22648301/versions"
+  },
+  "media_files": {
+    "count": 0,
+    "enabled": false,
+    "entries": {},
+    "order": [],
+    "total_bytes": 0
+  },
+  "metadata": {
+    "creators": [
+      {
+        "affiliations": [
+          {
+            "name": "N.S. Kurnakov Institute of General and Inorganic Chemistry, Moscow, 119991, Russia"
+          }
+        ],
+        "person_or_org": {
+          "family_name": "Krasnov",
+          "given_name": "Lev",
+          "identifiers": [
+            {
+              "identifier": "0000-0003-3563-3839",
+              "scheme": "orcid"
+            }
+          ],
+          "name": "Krasnov, Lev",
+          "type": "personal"
+        }
+      },
+      {
+        "affiliations": [
+          {
+            "name": "N.S. Kurnakov Institute of General and Inorganic Chemistry, Moscow, 119991, Russia"
+          },
+          {
+            "name": "Department of Chemistry, Lomonosov Moscow State University, 119991 Moscow, 1 Leninskiye Gory, Russia"
+          }
+        ],
+        "person_or_org": {
+          "family_name": "Malikov",
+          "given_name": "Dmitry",
+          "identifiers": [
+            {
+              "identifier": "0009-0000-6966-4137",
+              "scheme": "orcid"
+            }
+          ],
+          "name": "Malikov, Dmitry",
+          "type": "personal"
+        }
+      },
+      {
+        "affiliations": [
+          {
+            "name": "N.S. Kurnakov Institute of General and Inorganic Chemistry, Moscow, 119991, Russia"
+          }
+        ],
+        "person_or_org": {
+          "family_name": "Kiseleva",
+          "given_name": "Marina",
+          "identifiers": [
+            {
+              "identifier": "0000-0002-4522-0352",
+              "scheme": "orcid"
+            }
+          ],
+          "name": "Kiseleva, Marina",
+          "type": "personal"
+        }
+      },
+      {
+        "affiliations": [
+          {
+            "name": "N.S. Kurnakov Institute of General and Inorganic Chemistry, Moscow, 119991, Russia"
+          }
+        ],
+        "person_or_org": {
+          "family_name": "Tatarin",
+          "given_name": "Sergei",
+          "identifiers": [
+            {
+              "identifier": "0000-0002-1503-8189",
+              "scheme": "orcid"
+            }
+          ],
+          "name": "Tatarin, Sergei",
+          "type": "personal"
+        }
+      },
+      {
+        "affiliations": [
+          {
+            "name": "Department of Pharmaceutical Sciences, University of Vienna, Josef-Holaubek-Platz 2, 1090 Vienna, Austria"
+          }
+        ],
+        "person_or_org": {
+          "family_name": "Sosnin",
+          "given_name": "Sergey",
+          "identifiers": [
+            {
+              "identifier": "0000-0002-3042-7369",
+              "scheme": "orcid"
+            }
+          ],
+          "name": "Sosnin, Sergey",
+          "type": "personal"
+        }
+      },
+      {
+        "affiliations": [
+          {
+            "name": "N.S. Kurnakov Institute of General and Inorganic Chemistry, Moscow, 119991, Russia"
+          }
+        ],
+        "person_or_org": {
+          "family_name": "Bezzubov",
+          "given_name": "Stanislav",
+          "identifiers": [
+            {
+              "identifier": "0000-0002-2017-517X",
+              "scheme": "orcid"
+            }
+          ],
+          "name": "Bezzubov, Stanislav",
+          "type": "personal"
+        }
+      }
+    ],
+    "description": "<h1><strong>If you use this dataset, please cite our paper</strong>: <a href=\"https://doi.org/10.1038/s41597-025-05559-8\">https://doi.org/10.1038/s41597-025-05559-8</a></h1>\n<h2>If you need a dataset for binary mixtures, MixtureSolDB is available here: <a href=\"https://doi.org/10.5281/zenodo.18660057\">https://doi.org/10.5281/zenodo.18660057</a></h2>\n<p>BigSolDB v2.2 contains <strong>125752</strong> experimentally measured solubility values of <strong>1627</strong> organic compounds in <strong>221</strong> solvents, reported in <strong>1842</strong> peer-reviewed articles.</p>\n<p>Version 2.2 extends v2.1 (112465 values, 1525 compounds, 218 solvents, 1687 articles) with new publications and, more importantly, with a protocol layer: for every source article the measurement method and the experimental conditions are recorded, and for every solute in every article the solid form, its characterisation and the fusion properties are recorded. This makes it possible to select a thermodynamically homogeneous subset instead of treating all records as equally comparable.</p>\n<p>The dataset consists of five files:</p>\n<ol>\n<li>\n<p><strong>BigSolDBv2.2.csv</strong> &mdash; the solubility data, 125752 rows</p>\n</li>\n<li>\n<p><strong>BigSolDBv2.2_methods.csv</strong> &mdash; measurement protocol, one row per publication, 1842 rows</p>\n</li>\n<li>\n<p><strong>BigSolDBv2.2_solid_forms.csv</strong> &mdash; solid form and fusion properties, one row per publication-solute-form, 2295 rows</p>\n</li>\n<li>\n<p><strong>BigSolDBv2.2_gamma.csv</strong> &mdash; derived file, activity coefficients of the saturated solutions, 59680 rows</p>\n</li>\n<li>\n<p><strong>BigSolDBv2.2_densities.csv</strong> &mdash; solvent densities used for the mol/L conversion, 2210 rows</p>\n</li>\n</ol>\n<h2>1. BigSolDBv2.2.csv &mdash; 14 columns</h2>\n<ol>\n<li>SMILES_Solute &mdash; SMILES representation of the solute molecule</li>\n<li>Temperature_K &mdash; temperature for the reported solubility value, K</li>\n<li>Solvent &mdash; solvent name</li>\n<li>SMILES_Solvent &mdash; SMILES representation of the solvent molecule</li>\n<li>Solubility(mole_fraction) &mdash; the reported solubility value expressed in mole fraction of solute</li>\n<li>Solubility(mol/L) &mdash; the recalculated solubility value expressed in molar concentration of solute (mol/L)</li>\n<li>LogS(mol/L) &mdash; decimal logarithm of the recalculated solubility value expressed in molar concentration of solute (mol/L)</li>\n<li>LogS(mole_fraction) &mdash; decimal logarithm of column 5 (new in v2.2)</li>\n<li>Compound_Name &mdash; solute name</li>\n<li>CAS &mdash; solute CAS number</li>\n<li>PubChem_CID &mdash; solute PubChem_CID</li>\n<li>FDA_Approved &mdash; designation if the solute is a FDA approved drug. &lsquo;Yes&rsquo; is stated for FDA approved drugs while &lsquo;No&rsquo; is stated for others.</li>\n<li>Source &mdash; DOI of a data source for given values</li>\n<li>solid_form_label &mdash; the solid form the measurement refers to, as designated in the source (new in v2.2)</li>\n</ol>\n<p><code>solid_form_label</code> is filled for 14 813 records (12 %) and reproduces the designation used in the source article &mdash; <code>Form I</code>, <code>Form II</code>, <code>&alpha;-Form</code>, and so on. It is empty when the source does not state which form was measured; an empty value is not a claim that only one form exists.&nbsp;</p>\n<h3>A note on the concentration units</h3>\n<p><code>Solubility(mol/L)</code> is obtained from the mole fraction reported in the source article as S = x / (1 &minus; x) &middot; 1000 &rho; / M, where &rho; and M are the density and the molar mass of the <strong>pure solvent</strong>, taken from <code>BigSolDBv2.2_densities.csv</code>. This is therefore moles of solute per litre of <strong>solvent</strong>, not per litre of <strong>solution</strong>. The two coincide in dilute solutions but diverge as x grows: the factor 1/(1 &minus; x) already doubles the value at x = 0.5, and 1522 records in this dataset lie at or above that point.</p>\n<h2>2. BigSolDBv2.2_methods.csv &mdash; 10 columns</h2>\n<ol>\n<li>\n<p>doi &mdash; DOI of the publication</p>\n</li>\n<li>\n<p>solubility_type &mdash; the kind of experiment: <code>equilibrium</code> (1818), <code>synthetic</code> (18), <code>dynamic</code> (2), <code>unknown</code> (4)</p>\n</li>\n<li>\n<p>method &mdash; how the composition of the saturated solution was established: <code>gravimetric_static</code> (638), <code>hplc_static</code> (461), <code>laser_synthetic</code> (340), <code>uv_vis_static</code> (291), <code>gc_static</code> (36), <code>other</code> (22), <code>synthetic_visual</code> (19), <code>laser_dynamic</code> (11), <code>turbidimetric</code> (9), <code>titrimetric_static</code> (7), <code>thermogravimetric_static</code> (3), <code>potentiometric</code> (2), <code>not_reported</code> (3)</p>\n</li>\n<li>\n<p>equilibration_h &mdash; equilibration time, hours</p>\n</li>\n<li>\n<p>settling_h &mdash; settling time before sampling, hours</p>\n</li>\n<li>\n<p>agitation_type &mdash; <code>stirring</code> (1251), <code>shaking</code> (469), <code>none</code> (17), <code>vibration</code> (1), <code>not_reported</code> (104)</p>\n</li>\n<li>\n<p>agitation_rpm &mdash; agitation rate, rpm</p>\n</li>\n<li>\n<p>temperature_control &mdash; <code>thermostated</code> (1826) or <code>not_reported</code> (16)</p>\n</li>\n<li>\n<p>pressure_kPa &mdash; reported pressure, kPa</p>\n</li>\n<li>\n<p>replicates &mdash; number of independent replicates</p>\n</li>\n</ol>\n<h2>3. BigSolDBv2.2_solid_forms.csv &mdash; 15 columns</h2>\n<ol>\n<li>\n<p>doi &mdash; DOI of the publication</p>\n</li>\n<li>\n<p>CAS &mdash; solute CAS number</p>\n</li>\n<li>\n<p>SMILES_Solute &mdash; SMILES representation of the solute molecule</p>\n</li>\n<li>\n<p>solid_form_label &mdash; the solid form, as designated in the source article</p>\n</li>\n<li>\n<p>solute_purity &mdash; purity of the sample, mass fraction</p>\n</li>\n<li>\n<p>purity_method &mdash; how the purity was established: <code>HPLC</code> (1116), <code>supplier_stated</code> (673), <code>GC</code> (98), <code>NMR</code> (80), <code>titration</code> (15), <code>GC-MS</code> (5), <code>UV</code> (3), <code>DSC</code> (2), <code>TLC</code> (1), <code>not_reported</code> (302)</p>\n</li>\n<li>\n<p>solute_supplier &mdash; supplier of the sample</p>\n</li>\n<li>\n<p>solid_phase_control &mdash; characterisation of the equilibrium solid: <code>xrd_before_after</code> (1003), <code>dsc_only</code> (364), <code>xrd_before</code> (55), <code>dsc_before_after</code> (19), <code>dta_tga_only</code> (4), <code>declared_no_data</code> (42), <code>none</code> (808)</p>\n</li>\n<li>\n<p>phase_change_observed &mdash; whether a change of the solid phase was detected during the experiment: <code>none</code> (1136), <code>not_checked</code> (1102), <code>polymorph_transition</code> (33), <code>hydrate_formation</code> (13), <code>solvate_formation</code> (10), <code>dehydration</code> (1)</p>\n</li>\n<li>\n<p>solid_form &mdash; the physical nature of the form, independently of the label used by the authors: <code>unspecified</code> (1832), <code>polymorph</code> (224), <code>salt</code> (159), <code>hydrate</code> (36), <code>anhydrate</code> (29), <code>amorphous</code> (8), <code>solvate</code> (7)</p>\n</li>\n<li>\n<p>melting_point_K &mdash; melting temperature, K</p>\n</li>\n<li>\n<p>melting_point_method &mdash; how the melting temperature was obtained: <code>DSC</code> (960), <code>literature</code> (195), <code>capillary</code> (52), <code>group_contribution</code> (35), <code>DTA/TGA</code> (32), <code>measured_unspecified</code> (19), <code>supplier_stated</code> (7), <code>not_reported</code> (995)</p>\n</li>\n<li>\n<p>decomposition_temperature_K &mdash; decomposition onset, K, where reported</p>\n</li>\n<li>\n<p>fusion_enthalpy_kJ_mol &mdash; enthalpy of fusion, kJ/mol</p>\n</li>\n<li>\n<p>fusion_enthalpy_source &mdash; how the enthalpy of fusion was obtained: <code>DSC</code> (801), <code>literature</code> (157), <code>group_contribution</code> (73), <code>DTA/TGA</code> (23), <code>not_reported</code> (1229)</p>\n</li>\n</ol>\n<p><code>declared_no_data</code> in <code>solid_phase_control</code> means that the authors state the solid was checked but report no data; <code>none</code> means no characterisation is mentioned at all. <code>not_checked</code> in <code>phase_change_observed</code> follows from the absence of any solid-phase control and is not a claim that the phase was stable.</p>\n<h2>4. BigSolDBv2.2_gamma.csv &mdash; 16 columns</h2>\n<p>A derived file. It contains no new measurements and is obtained entirely from <code>BigSolDBv2.2.csv</code> and <code>BigSolDBv2.2_solid_forms.csv</code>. It is provided separately, and not merged into the main file, precisely because it rests on an approximation:</p>\n<p><code>ln x_ideal = &minus;(&Delta;H_fus/R)&middot;(1/T &minus; 1/T_m),    &gamma; = x_ideal / x_experimental</code></p>\n<ol>\n<li><strong>Source, SMILES_Solute, Compound_Name, solid_form_label, Solvent, SMILES_Solvent, Temperature_K</strong> &mdash; as in the main file</li>\n<li><strong>Solubility(mole_fraction)</strong> &mdash; the measured solubility</li>\n<li>\n<p><strong>melting_point_K, melting_point_method</strong> &mdash; melting temperature and how it was obtained</p>\n</li>\n<li>\n<p><strong>fusion_enthalpy_kJ_mol, fusion_enthalpy_source</strong> &mdash; enthalpy of fusion and how it was obtained</p>\n</li>\n<li>\n<p><strong>solid_phase_control</strong> &mdash; characterisation of the equilibrium solid</p>\n</li>\n<li>\n<p><strong>Solubility_ideal(mole_fraction)</strong> &mdash; ideal solubility x_ideal</p>\n</li>\n<li>\n<p><strong>gamma</strong> &mdash; activity coefficient x_ideal / x_experimental</p>\n</li>\n<li>\n<p><strong>ln_gamma</strong> &mdash; its natural logarithm</p>\n</li>\n</ol>\n<p>Records are included only when both the melting temperature and the enthalpy of fusion were measured in the same publication as the solubility itself; when no change of the solid phase was observed; when the experimental temperature is below the melting point; and when the compound does not decompose below its melting point.</p>\n<p><strong>Caveat.</strong> The difference between the heat capacities of the solid and the liquid is taken to be zero.</p>\n<h2>5. BigSolDBv2.2_densities.csv &mdash; 4 columns</h2>\n<ol>\n<li>Solvent &mdash; solvent name</li>\n<li>Temperature_K &mdash; temperature for the reported density value, K</li>\n<li>Density_g/cm^3 &ndash; the reported density value</li>\n<li>Source &mdash; data source for given values</li>\n<li>An additional note - the values in columns 'Solubility(mol/L)' and 'LogS(mol/L)' were recalculated from the mole fraction values reported in the source articles ('Solubility(mole_fraction)' column), using the densitites of solvents expressed in BigSolDBv2.0_densities.csv.</li>\n</ol>\n<h2>Online visualization and search across the dataset are available here:&nbsp;<a href=\"https://bigsoldb.streamlit.app/\">https://bigsoldb.streamlit.app/</a></h2>",
+    "funding": [
+      {
+        "award": {
+          "number": "1021071612866-5-1.4.7",
+          "title": {
+            "en": "Program for Fundamental Research of the N.S. Kurnakov Institute of General and Inorganic Chemistry of the Russian Academy of Sciences"
+          }
+        },
+        "funder": {
+          "id": "01hy2c330",
+          "name": "NS Kurnakova Institute of General and Inorganic Chemistry"
+        }
+      }
+    ],
+    "publication_date": "2026-09-07",
+    "publisher": "Zenodo",
+    "related_identifiers": [
+      {
+        "identifier": "10.1038/s41597-025-05559-8",
+        "relation_type": {
+          "id": "isdescribedby",
+          "title": {
+            "de": "Wird beschrieben von",
+            "en": "Is described by"
+          }
+        },
+        "resource_type": {
+          "id": "publication-article",
+          "title": {
+            "de": "Zeitschriftenartikel",
+            "en": "Journal article"
+          }
+        },
+        "scheme": "doi"
+      }
+    ],
+    "resource_type": {
+      "id": "dataset",
+      "title": {
+        "de": "Datensatz",
+        "en": "Dataset"
+      }
+    },
+    "rights": [
+      {
+        "description": {
+          "en": "The Creative Commons Attribution license allows re-distribution and re-use of a licensed work on the condition that the creator is appropriately credited."
+        },
+        "icon": "cc-by-icon",
+        "id": "cc-by-4.0",
+        "props": {
+          "scheme": "spdx",
+          "url": "https://creativecommons.org/licenses/by/4.0/legalcode"
+        },
+        "title": {
+          "en": "Creative Commons Attribution 4.0 International"
+        }
+      }
+    ],
+    "subjects": [
+      {
+        "subject": "Solubility"
+      },
+      {
+        "subject": "QSAR"
+      },
+      {
+        "subject": "Cheminformatics"
+      },
+      {
+        "subject": "Machine Learning"
+      }
+    ],
+    "title": "BigSolDB 2.2: A Comprehensive Dataset of Solubility Values for Organic Compounds in Organic Solvents and Water at Various Temperatures"
+  },
+  "parent": {
+    "access": {
+      "owned_by": {
+        "user": "159737"
+      },
+      "settings": {
+        "accept_conditions_text": null,
+        "allow_guest_requests": false,
+        "allow_user_requests": false,
+        "secret_link_expiration": 0
+      }
+    },
+    "communities": {},
+    "id": "15094978",
+    "pids": {
+      "doi": {
+        "client": "datacite",
+        "identifier": "10.5281/zenodo.15094978",
+        "provider": "datacite"
+      }
+    }
+  },
+  "pids": {
+    "doi": {
+      "client": "datacite",
+      "identifier": "10.5281/zenodo.22648301",
+      "provider": "datacite"
+    },
+    "oai": {
+      "identifier": "oai:zenodo.org:22648301",
+      "provider": "oai"
+    }
+  },
+  "revision_id": 4,
+  "stats": {
+    "all_versions": {
+      "data_volume": 129208003339.0,
+      "downloads": 9233,
+      "unique_downloads": 7179,
+      "unique_views": 7402,
+      "views": 8166
+    },
+    "this_version": {
+      "data_volume": 19521538240.0,
+      "downloads": 2155,
+      "unique_downloads": 1815,
+      "unique_views": 1137,
+      "views": 1272
+    }
+  },
+  "status": "published",
+  "swh": {},
+  "updated": "2026-09-07T18:20:27.545532+00:00",
+  "versions": {
+    "index": 3,
+    "is_latest": true
+  }
+}

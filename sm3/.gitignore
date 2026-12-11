@@ -1,0 +1,4 @@
+/target
+web/solvmate_web.wasm
+web/solvmate3.sm3
+!public_domain_data/BigSolDBv2.2.csv

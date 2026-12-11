@@ -1,0 +1,51 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/solvmate-chem",
+    "crates/solvmate-nn",
+    "crates/solvmate-sketcher",
+    "crates/solvmate-cli",
+    "crates/solvmate-web",
+]
+
+[workspace.package]
+version = "3.0.0-alpha.0"
+edition = "2024"
+license = "MIT"
+authors = ["Solvmate Contributors"]
+repository = "https://github.com/Bayer-Group/solvmate"
+
+# Internal workspace crates only — ZERO external third-party dependencies.
+# Add sibling crates here as other crates begin importing them.
+[workspace.dependencies]
+solvmate-chem = { path = "crates/solvmate-chem" }
+solvmate-nn = { path = "crates/solvmate-nn" }
+solvmate-sketcher = { path = "crates/solvmate-sketcher" }
+
+[workspace.lints.rust]
+# Deny unsafe globally; individual pure-safe crates tighten this to `forbid`,
+# while FFI boundary functions (Accelerate / WASM ABI) must explicitly opt in.
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+similar_names = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3
+
+# Dedicated size-optimized profile for browser WebAssembly builds:
+#   cargo build --profile wasm-release --target wasm32-unknown-unknown -p solvmate-web
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+panic = "abort"
+strip = true
