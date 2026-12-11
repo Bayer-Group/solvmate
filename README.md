@@ -2,15 +2,24 @@
 
 <img src="logo.png" alt="Solvmate Logo" width="260"/>
 
-A practical application for the recommendation of organic solvents and temperature-dependent solubility prediction, based on the paper
-*Solvmate - A hybrid physical/ML approach to solvent recommendation leveraging a rank-based problem framework*
-(Digital Discovery **2024**, https://doi.org/10.1039/D4DD00138A;
-preprint: https://chemrxiv.org/engage/chemrxiv/article-details/662f451f418a5379b0012795).
+## About
+
+A practical application for recommending organic solvents and predicting temperature-dependent solubility, based on:
+
+> **Solvmate – A hybrid physical/ML approach to solvent recommendation leveraging a rank-based problem framework**  
+> *Digital Discovery* (2024) · [DOI](https://doi.org/10.1039/D4DD00138A) · [Preprint](https://chemrxiv.org/engage/chemrxiv/article-details/662f451f418a5379b0012795)
 
 > [!TIP]
 > Try it out here: https://bayer-group.github.io/solvmate/
 
 Given a solute structure (drawn in the built-in 2D sketcher or entered as SMILES / MDL Molfile V2000) and a list of candidate solvents or mixtures (names, abbreviations, ratios, temperatures, or SMILES), Solvmate 3.0 ranks solvents by predicted solubility, estimates temperature-dependent solubility curves with apparent enthalpy of solution ($\Delta H_\text{sol}$), and supports optional calibration against known experimental measurements.
+
+## Citation
+
+Wollschläger, J. & Montanari, F. (2024).
+*Solvmate – a hybrid physical/ML approach to solvent recommendation leveraging a rank-based problem framework.*
+*Digital Discovery*, 3(9), 1749–1760.
+https://doi.org/10.1039/D4DD00138A
 
 ## Screenshots
 Predict Ranking:
