@@ -1,15 +1,3 @@
 .DS_Store
-*.pyc
-*.csv
-*.pkl
-*.pt
-*.xlsx
-.opsin_cache.json
-*.
 *.pem
-data/
-cosmonaut/data/
-archive/
-figures/
-.auth.json
-sm2/bayer_eval.py
+sm3/experiments/*.csv

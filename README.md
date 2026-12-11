@@ -1,3 +1,100 @@
+# Solvmate 3.0
+
+<img src="logo.png" alt="Solvmate Logo" width="260"/>
+
+A practical application for the recommendation of organic solvents and temperature-dependent solubility prediction, based on the paper
+*Solvmate - A hybrid physical/ML approach to solvent recommendation leveraging a rank-based problem framework*
+(Digital Discovery **2024**, https://doi.org/10.1039/D4DD00138A;
+preprint: https://chemrxiv.org/engage/chemrxiv/article-details/662f451f418a5379b0012795).
+
+Given a solute structure (drawn in the built-in 2D sketcher or entered as SMILES / MDL Molfile V2000) and a list of candidate solvents or mixtures (names, abbreviations, ratios, temperatures, or SMILES), Solvmate 3.0 ranks solvents by predicted solubility, estimates temperature-dependent solubility curves with apparent enthalpy of solution ($\Delta H_\text{sol}$), and supports optional calibration against known experimental measurements.
+
+## Architecture Overview (`sm3/`)
+
+Solvmate 3.0 is a self-contained workspace in [`sm3/`](sm3/) with **zero external Cargo crates** and **zero npm/CDN dependencies**:
+
+- [`sm3/crates/solvmate-chem`](sm3/crates/solvmate-chem): OpenSMILES parser & permutation-invariant canonical writer, backtracking Kekulizer, Hückel aromaticity & stereo perception, OOV-safe graph featurizer, Molfile V2000 I/O, and an embedded solvent/mixture/temperature parser with melting/boiling-point metadata.
+- [`sm3/crates/solvmate-nn`](sm3/crates/solvmate-nn): Arena reverse-mode autograd, pure-Rust GEMM + macOS Apple `Accelerate` (`cblas_sgemm` AMX) FFI, `GINEConv` molecular encoders, Siamese antisymmetric pairwise + physics-informed thermodynamic heads (`van 't Hoff` & orthogonalized `Apelblat`), weighted least-squares ranker with experimental anchor calibration, and compact `f16` (`SM3W`) checkpoints.
+- [`sm3/crates/solvmate-sketcher`](sm3/crates/solvmate-sketcher): Headless 2D small-molecule sketcher state machine (`R1`–`R27`) with SMILES-to-2D layout and Molfile V2000 import/export.
+- [`sm3/crates/solvmate-cli`](sm3/crates/solvmate-cli): Standalone CLI for training, evaluation, reproducible ablations, solvent ranking, and temperature curves.
+- [`sm3/crates/solvmate-web`](sm3/crates/solvmate-web) & [`sm3/web`](sm3/web): WebAssembly + Web Worker browser workbench with collapsible 2D sketcher, interactive SVG ranking & temperature-curve plots, unit switching (`log S`, `mg/mL`, `g/L`), and CSV/SVG export.
+
+## Getting Started (v3.0)
+
+### Prerequisites
+
+Install Rust (`rustup`) and the `wasm32-unknown-unknown` target (or run `./sm3/dev_setup_macos.sh` on macOS):
+
+```bash
+rustup target add wasm32-unknown-unknown
+```
+
+### Build, Test, and Train a Checkpoint
+
+From the repository root:
+
+```bash
+cd sm3
+
+# Run all offline workspace unit & integration tests
+cargo test-all
+
+# Build the optimized WebAssembly module for the browser workbench
+cargo wasm
+cp target/wasm32-unknown-unknown/wasm-release/solvmate_web.wasm web/
+
+# Train a compact (~388 KiB f16) Apelblat model on public BigSolDB v2.2 (~30s on Apple Silicon)
+RUSTFLAGS="-C target-cpu=native" cargo run --offline --release -p solvmate-cli -- \
+  train \
+  --data public_domain_data/BigSolDBv2.2.csv \
+  --out web/solvmate3.sm3 \
+  --epochs 60 \
+  --hidden 96 \
+  --layers 3 \
+  --temp-head apelblat \
+  --seed 42
+```
+
+### Run the Browser Workbench
+
+Serve `sm3/web/` with any static HTTP server (no backend server or container required):
+
+```bash
+python3 -m http.server 8080 --directory sm3/web
+```
+
+Then open `http://127.0.0.1:8080/` in your browser.
+
+### CLI Usage
+
+```bash
+cd sm3
+
+# Rank candidate solvents for Aspirin (with an optional experimental anchor)
+cargo run --offline --release -p solvmate-cli -- \
+  rank \
+  --model web/solvmate3.sm3 \
+  --solute "CC(=O)Oc1ccccc1C(=O)O" \
+  --solvents "n-Heptane,Toluene,THF,Acetone,Ethyl acetate,Ethanol,EtOH / Water 1:1,Water,DMSO,DMF" \
+  --anchor "ethanol=-0.35"
+
+# Sweep temperature-dependent solubility curves (-10 °C to 70 °C)
+cargo run --offline --release -p solvmate-cli -- \
+  t-curve \
+  --model web/solvmate3.sm3 \
+  --solute "CC(=O)Oc1ccccc1C(=O)O" \
+  --solvents "ethanol,acetone,water" \
+  --start -10 --end 70 --step 10
+```
+
+## Dataset & Reproducible Benchmarks (v3.0)
+
+Solvmate 3.0 is trained on the verbatim public **BigSolDB v2.2** dataset stored in [`sm3/public_domain_data/`](sm3/public_domain_data/README.md) (Zenodo `22648301`, CC-BY-4.0 — `122,249` valid `LogS(mol/L)` measurements across `1,624` unique organic solutes and `72` solvents).
+
+Full reproduction commands and leak-free parent-grouped ablation tables (3-way Absolute vs. Relative vs. Joint framing ablation and MLP vs. van 't Hoff vs. Apelblat temperature-law ablation) are documented in [`sm3/experiments/README.md`](sm3/experiments/README.md).
+
+---
+
 # Solvmate 2.0
 <img src="https://github.com/Bayer-Group/solvmate/blob/main/sm2/js/hydro_banner.svg" alt="Solvmate 2.0 Logo" width="600"/>
 
