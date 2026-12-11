@@ -7,7 +7,20 @@ A practical application for the recommendation of organic solvents and temperatu
 (Digital Discovery **2024**, https://doi.org/10.1039/D4DD00138A;
 preprint: https://chemrxiv.org/engage/chemrxiv/article-details/662f451f418a5379b0012795).
 
+> [!TIP] Try it out here:
+> https://bayer-group.github.io/solvmate/
+
 Given a solute structure (drawn in the built-in 2D sketcher or entered as SMILES / MDL Molfile V2000) and a list of candidate solvents or mixtures (names, abbreviations, ratios, temperatures, or SMILES), Solvmate 3.0 ranks solvents by predicted solubility, estimates temperature-dependent solubility curves with apparent enthalpy of solution ($\Delta H_\text{sol}$), and supports optional calibration against known experimental measurements.
+
+## Screenshots
+Predict Ranking:
+<img width="1012" height="848" alt="image" src="https://github.com/user-attachments/assets/3ddf2a83-f035-46aa-b4a4-d146448d912c" />
+
+Predict Temperature Curve:
+<img width="1008" height="855" alt="image" src="https://github.com/user-attachments/assets/907de313-bf0c-42f1-b7dc-1ca6808f35f8" />
+
+
+
 
 ## Architecture Overview (`sm3/`)
 
@@ -95,92 +108,16 @@ Full reproduction commands and leak-free parent-grouped ablation tables (3-way A
 
 ---
 
-# Solvmate 2.0
-<img src="https://github.com/Bayer-Group/solvmate/blob/main/sm2/js/hydro_banner.svg" alt="Solvmate 2.0 Logo" width="600"/>
+ROADMAP:
+-------
+v1.0 -- Initial solubility recommender based on physics/ML hybrid as described in the publication.
+v2.0 -- Port towards differential graph neural network / message passing neural network architecture, usability improvements.
+v3.0 -- Rewrite in Rust, including many UI functionality enhancements, hardened security model (complete sandbox, no dependencies).
+v3.1 -- More physically accurate temperature-following using the Apelblat model.
+v3.2 (planned) -- Incorporating of additional public data sources, UI refinements.
+---
 
-A practical web application for the recommendation of organic solvents
-based on the paper 
-*Solvmate - A hybrid physical/ML approach to solvent recommendation leveraging a rank-based problem framework* 
-(Digital Discovery **2024**, https://doi.org/10.1039/D4DD00138A)
-(preprint: https://chemrxiv.org/engage/chemrxiv/article-details/662f451f418a5379b0012795).
-
-<img src="/figures/figure_webapp_2.svg" width="300" height="300">
-
-Given a compound as SMILES, and set of solvents as IUPAC names,
-the solvents are recommended in increasing solubility.
-
-For the original version described in the publication, see v0.1 release under releases.
-
-# Getting Started
-## Installation
-After cloning the repository,
-```
-git clone https://github.com/Bayer-Group/solvmate.git
-```
-change into the main repository where there is a Makefile containing a listing
-of all commonly used operations.
-
-### Running with docker
-We recommend using docker, because it simplifies installation/running the web app.
-Build the container with the command
-```
-make docker_build
-```
-from the main repository directory.
-
-The server can then be run with
-```
-make docker_run
-```
-which will start a server at the port 8890.
-In case another port is desired, adjust the docker command, e.g.
-```
-docker run --name solvmate-server -p 80:8890 solvmate:latest
-```
-would run the server on port 80, instead.
-
-### Accessing the web app
-Visit the web app at
-```
-http://127.0.0.1:8890/main
-```
-
-### Usage
-After visiting the main url, we are presented with the frontend:
-<img src="https://github.com/Bayer-Group/solvmate/blob/main/sm2/doc/usage_1.png" alt="screenshot" width="600"/>
-
-First we click on "draw API" and are presented with an empty molecule editor canvas:
-
-<img src="https://github.com/Bayer-Group/solvmate/blob/main/sm2/doc/usage_2.png" alt="screenshot" width="600"/>
-
-We draw lenacapavir as an example molecule:
-
-<img src="https://github.com/Bayer-Group/solvmate/blob/main/sm2/doc/usage_3.png" alt="screenshot" width="600"/>
-
-After accepting the dialog a sketch of the molecule appears on the header of the main app:
-
-<img src="https://github.com/Bayer-Group/solvmate/blob/main/sm2/doc/usage_5.png" alt="screenshot" width="600"/>
-
-Next, we can select one of five solvent sets, from the solvents option:
-
-<img src="https://github.com/Bayer-Group/solvmate/blob/main/sm2/doc/usage_6.png" alt="screenshot" width="600"/>
-
-Solvents can be freely edited by the user in both IUPAC and SMILES formats. Commonly used abbreviations are also supported,
-but we advise using IUPAC names that are convenient, while avoiding possible ambiguities caused from abbreviations.
-Note that arbitrary solvents are supported.
-
-<img src="https://github.com/Bayer-Group/solvmate/blob/main/sm2/doc/usage_7.png" alt="screenshot" width="600"/>
-
-Finally, we click on rank to obtain a ranking of the different solvents.
-
-<img src="https://github.com/Bayer-Group/solvmate/blob/main/sm2/doc/usage_8.png" alt="screenshot" width="600"/>
-
-In the above picture, different solvents are ranked according to their solubility. on the vertical axis, more
-suitable solvents are shown on the top, less suitable solvents (low predicted solubility) are shown on the bottom.
-The horizontal axis gives a prediction of the absolute solubility log S of the compound in units of mol / L.
-Absolute solubility calculations have to be seen critical, as they are largely influenced by the crystal lattice energy,
-which is difficult to estimate.
-
+ 
 ### Limitations
 Limitations that are currently known:
 - Both v1.0 and v2.0 models tend to be biased towards the usually good solvents, e.g. DMSO and
@@ -189,17 +126,11 @@ Limitations that are currently known:
 - Salts / charged groups are heavily underrepresented in the training data, and typically very large
   errors are observed here.[^A]
 - Only works well for drug-like compounds.
-Have a look at the underlying datasets to see on what chemical space these models are trained on:
-Open Notebook Science Solublity Challenge[^1] 
-and *Towards the Prediction of Drug Solubility in Binary Solvent Mixtures at Various Temperatures Using Machine Learning*
-by Bao et al.[^2]
 
 > In case any other limitations/bugs are found, please file an issue in the github repository here:
 > https://github.com/Bayer-Group/solvmate/issues
 > or contact us by email otherwise (see publications for contact information). 
 
-[^1]: https://figshare.com/articles/dataset/Open_Notebook_Science_Challenge_Solubility_Dataset/1514952?file=2217769
-[^2]: https://www.researchsquare.com/article/rs-4170106/v1
 [^A]: This is really mostly a limitation coming from the limited available data. We would be very happy to hear from (publically available) organic solubility datasets with charged solutes, and
 would readily integrate them into training of the models.
 
