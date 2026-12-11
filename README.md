@@ -19,7 +19,58 @@ Predict Ranking:
 Predict Temperature Curve:
 <img width="1008" height="855" alt="image" src="https://github.com/user-attachments/assets/907de313-bf0c-42f1-b7dc-1ca6808f35f8" />
 
+## Dataset & Reproducible Benchmarks (v3.0)
 
+Solvmate 3.0 is trained on the verbatim public **BigSolDB v2.2** dataset stored in [`sm3/public_domain_data/`](sm3/public_domain_data/README.md) (Zenodo `22648301`, CC-BY-4.0 — `122,249` valid `LogS(mol/L)` measurements across `1,624` unique organic solutes and `72` solvents).
+
+Full reproduction commands and leak-free parent-grouped ablation tables (3-way Absolute vs. Relative vs. Joint framing ablation and MLP vs. van 't Hoff vs. Apelblat temperature-law ablation) are documented in [`sm3/experiments/README.md`](sm3/experiments/README.md).
+
+---
+
+## Roadmap
+
+```text
+roadmap/
+├── v1.0/
+│   └── Initial solubility recommender based on a physics/ML hybrid,
+│       as described in the publication.
+├── v2.0/
+│   └── Port to a differential GNN / message-passing neural network
+│       architecture, plus usability improvements.
+├── v3.0/
+│   └── Rewrite in Rust, including many UI enhancements and a hardened
+│       security model (complete sandbox, no dependencies).
+├── v3.1/
+│   └── More physically accurate temperature following using the
+│       Apelblat model.
+└── v3.2 (planned)/
+    └── Incorporate additional public data sources and UI refinements.
+```
+
+ 
+### Limitations
+Limitations that are currently known:
+- Both v1.0 and v2.0 models tend to be biased towards the usually good solvents, e.g. DMSO and
+  and DMF often occupy the top rank, even for highly unpolar compounds.
+- Very similar solvents are hard to differentiate (e.g. 2-propanol vs. 1-propanol vs. 1-butanol)
+- Salts / charged groups are heavily underrepresented in the training data, and typically very large
+  errors are observed here.[^A]
+- Only works well for drug-like compounds.
+
+> In case any other limitations/bugs are found, please file an issue in the github repository here:
+> https://github.com/Bayer-Group/solvmate/issues
+> or contact us by email otherwise (see publications for contact information). 
+
+[^A]: This is really mostly a limitation coming from the limited available data. We would be very happy to hear from (publically available) organic solubility datasets with charged solutes, and
+would readily integrate them into training of the models.
+
+
+
+---
+
+Technical Information
+
+---
 
 
 ## Architecture Overview (`sm3/`)
@@ -99,39 +150,4 @@ cargo run --offline --release -p solvmate-cli -- \
   --solvents "ethanol,acetone,water" \
   --start -10 --end 70 --step 10
 ```
-
-## Dataset & Reproducible Benchmarks (v3.0)
-
-Solvmate 3.0 is trained on the verbatim public **BigSolDB v2.2** dataset stored in [`sm3/public_domain_data/`](sm3/public_domain_data/README.md) (Zenodo `22648301`, CC-BY-4.0 — `122,249` valid `LogS(mol/L)` measurements across `1,624` unique organic solutes and `72` solvents).
-
-Full reproduction commands and leak-free parent-grouped ablation tables (3-way Absolute vs. Relative vs. Joint framing ablation and MLP vs. van 't Hoff vs. Apelblat temperature-law ablation) are documented in [`sm3/experiments/README.md`](sm3/experiments/README.md).
-
----
-
-ROADMAP:
--------
-v1.0 -- Initial solubility recommender based on physics/ML hybrid as described in the publication.
-v2.0 -- Port towards differential graph neural network / message passing neural network architecture, usability improvements.
-v3.0 -- Rewrite in Rust, including many UI functionality enhancements, hardened security model (complete sandbox, no dependencies).
-v3.1 -- More physically accurate temperature-following using the Apelblat model.
-v3.2 (planned) -- Incorporating of additional public data sources, UI refinements.
----
-
- 
-### Limitations
-Limitations that are currently known:
-- Both v1.0 and v2.0 models tend to be biased towards the usually good solvents, e.g. DMSO and
-  and DMF often occupy the top rank, even for highly unpolar compounds.
-- Very similar solvents are hard to differentiate (e.g. 2-propanol vs. 1-propanol vs. 1-butanol)
-- Salts / charged groups are heavily underrepresented in the training data, and typically very large
-  errors are observed here.[^A]
-- Only works well for drug-like compounds.
-
-> In case any other limitations/bugs are found, please file an issue in the github repository here:
-> https://github.com/Bayer-Group/solvmate/issues
-> or contact us by email otherwise (see publications for contact information). 
-
-[^A]: This is really mostly a limitation coming from the limited available data. We would be very happy to hear from (publically available) organic solubility datasets with charged solutes, and
-would readily integrate them into training of the models.
-
 
