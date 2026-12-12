@@ -269,6 +269,33 @@ In code, model anchors and experimental lab anchors are mutually exclusive (\cod
         preserving predicted pairwise shifts to all unmeasured solvents.
 \end{itemize}
 
+\begin{notebox}[Intuition: Linear-System View and What the Weights Actually Trade Off]
+Each directed pairwise prediction $(a \to b)$ writes one linear equation
+$(-1)\cdot s_a + (+1)\cdot s_b \approx \Delta_{ab}$ in an overdetermined system
+$Ms \approx \Delta$. Adding temperatures extends the same directed graph with additional
+$(\text{solvent}, T)$ nodes and within-solvent equations
+$s_{(b,T_2)} - s_{(b,T_1)} \approx \Delta_{(b,T_1)\to(b,T_2)}$.
+\par\smallskip
+Importantly, the weights do \textbf{not} trade off \emph{solvent pairs} against
+\emph{temperature pairs}---both cancel crystal-lattice energy and are treated equally
+($w = 1$ in WLS; both enter the $1.0\cdot\mathcal{L}_{\mathrm{Huber}}(\text{pair})$ term
+during training). Instead, all weights trade off \textbf{relative differences (pairs)}
+against \textbf{absolute values (anchors)}, because pairwise equations alone are
+shift-invariant ($s \mapsto s + c$ leaves every $s_b - s_a$ unchanged):
+\begin{itemize}[leftmargin=1.6em,nosep]
+  \item \textbf{In WLS inference:} $w_{ij} = 1$ weights pairwise gaps, while $u_k = 0.25$
+        (model anchors) or $u_k = 100$ (lab anchors) fixes the absolute $\logS$ offset.
+  \item \textbf{In training:} $1.0$ weights all pairwise differences (solvent and
+        temperature), while $0.4$ weights absolute $\logS$ predictions.
+\end{itemize}
+\par\smallskip
+Finally, because the \code{Apelblat} / \code{VantHoff} heads define temperature shifts
+from a single path-consistent potential $\tau_i(T) = B_i\phi_1(T) + C_i\phi_2(T)$, solving
+the small $N \times N$ WLS system \emph{once} at $T_0$ and adding $\tau_i(T)$ analytically
+matches the full $(N \times N_T)$-node solve at $10\text{--}30\times$ lower cost (only the
+unconstrained \code{Mlp} head must solve the expanded $(N \times N_T)$ system).
+\end{notebox}
+
 % -----------------------------------------------------------------------------
 \subsection{Level 3 --- Exact Implementation-Level Equations}
 \label{sec:level3}
