@@ -1,0 +1,439 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.4cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!55!black,urlcolor=blue!55!black,citecolor=blue!55!black]{hyperref}
+
+\definecolor{calloutbg}{RGB}{245,248,252}
+\definecolor{calloutborder}{RGB}{65,105,165}
+
+\newenvironment{notebox}[1][Note]{%
+  \par\medskip\noindent
+  \begin{tabular}{|p{\dimexpr\linewidth-2\tabcolsep-1.2pt\relax}|}
+  \hline
+  \rowcolor{calloutbg}%
+  \textbf{#1}\par\smallskip
+}{%
+  \smallskip\\ \hline
+  \end{tabular}\par\medskip
+}
+
+\usepackage{colortbl}
+
+\DeclareMathOperator{\SiLU}{SiLU}
+\DeclareMathOperator{\LayerNorm}{LayerNorm}
+\DeclareMathOperator{\diag}{diag}
+\newcommand{\logS}{\log_{10} S}
+\newcommand{\dH}{\Delta H_{\mathrm{sol}}}
+\newcommand{\dCp}{\Delta C_p}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{\textbf{Solvmate 3.0 Technical Manual}\\
+\large Architecture, Mathematical Formulation, and Implementation Reference}
+\author{Solvmate Project}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+This living technical manual documents the mathematical foundations, neural architecture,
+thermodynamic parameterizations, loss design, and inference solvers implemented in
+\textbf{Solvmate 3.0} (\code{sm3/}). Each topic is presented in layers of increasing
+detail---from physical intuition to exact implementation-level equations cross-referenced
+directly against the pure-Rust source code.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% =============================================================================
+\section{Model Architecture and Mathematical Formulation}
+\label{sec:math-formulation}
+% =============================================================================
+
+Solvmate 3.0 is a zero-dependency, pure-Rust Siamese graph neural network for organic
+solid-solubility prediction, solvent ranking, temperature-curve estimation, and
+zero-shot binary/multi-component solvent mixture modeling. Below, its equations are
+developed in three progressive levels:
+\begin{enumerate}[leftmargin=1.8em]
+  \item \textbf{Level 1} (\S\ref{sec:level1}): High-level physical intuition.
+  \item \textbf{Level 2} (\S\ref{sec:level2}): Paper-level equations covering encoding,
+        the Apelblat thermodynamic head, the antisymmetric pairwise head, the joint
+        multi-task loss, and weighted least-squares ranking.
+  \item \textbf{Level 3} (\S\ref{sec:level3}): Exact implementation-level equations matching the pure-Rust code in \code{sm3/crates/solvmate-nn/src/} down to every constant, activation, and linear system.
+\end{enumerate}
+
+% -----------------------------------------------------------------------------
+\subsection{Level 1 --- High-Level Intuition}
+\label{sec:level1}
+% -----------------------------------------------------------------------------
+
+The experimental solid solubility $\logS(u, v, T)$ (in $\mathrm{mol/L}$) of a crystalline
+solute $u$ in a solvent system $v$ at temperature $T$ is governed by two physically
+distinct contributions:
+\begin{equation}
+  \logS(u, v, T) \approx
+  \underbrace{\text{crystal lattice penalty}(u)}_{\text{hard to predict from 2D SMILES}}
+  \;+\;
+  \underbrace{\text{solvation \& } T\text{-response}(u, v, T)}_{\text{smooth function of } u\text{--}v\text{ chemistry}}.
+\end{equation}
+Predicting absolute solid solubility from 2D molecular graphs alone is fundamentally
+noisy because crystal-packing energy (melting point, polymorphism, solid-state H-bonding)
+varies sharply even among closely related analogs. However, comparing \emph{two solvent
+or temperature conditions for the same solute $u$} cancels the crystal-lattice offset.
+
+Solvmate 3.0 translates this physical structure into three stages:
+\begin{enumerate}[leftmargin=1.8em]
+  \item \textbf{Siamese Graph Encoder (Panel A):} Maps the solute $u$ and every unique
+        solvent molecule $s$ into dense embeddings $z_u, z_s \in \mathbb{R}^{96}$ using
+        two \code{GINEConv} graph neural networks (one dedicated to solutes, one shared
+        across all solvents).
+  \item \textbf{Two Coupled Heads (Panel B):}
+        \begin{itemize}
+          \item The \emph{thermodynamic (absolute) head} predicts an analytical
+                temperature curve $(A, B, C)$ per $(u, v)$ pair.
+          \item The \emph{antisymmetric pairwise head} predicts relative differences
+                $\Delta_{ab} = \logS(u, b, T_b) - \logS(u, a, T_a)$ between conditions of
+                the same solute, canceling crystal-lattice error.
+        \end{itemize}
+  \item \textbf{Weighted Least-Squares Calibration (Panel C):} Because pairwise
+        differences fix only relative offsets, a compact $N \times N$ weighted
+        least-squares solve combines all pairwise predictions with either weak model
+        anchors ($w = 0.25$) or user-supplied experimental lab anchors ($w = 100$) to
+        produce a single calibrated $\logS$ estimate and ranking across all solvents.
+\end{enumerate}
+
+% -----------------------------------------------------------------------------
+\subsection{Level 2 --- Paper-Level Equations}
+\label{sec:level2}
+% -----------------------------------------------------------------------------
+
+\subsubsection{Siamese Encoding and Mixture Representation}
+Each unique solute graph is encoded by \code{solute\_encoder} to $z_u \in \mathbb{R}^D$
+($D = 96$, $L = 3$ layers), and each unique solvent component $s_r$ is encoded
+\emph{once} by the shared \code{solvent\_encoder} ($O(N)$ graph passes instead of
+$O(N^2)$). For a pure solvent, $z_v = z_s$; for a $k$-component solvent mixture with mole
+fractions $f_r$ ($\sum_{r=1}^k f_r = 1$), the solvent embedding is the convex combination:
+\begin{equation}
+  z_v = \sum_{r=1}^{k} f_r\, z_{s_r}.
+  \label{eq:mixture-emb}
+\end{equation}
+Note that temperature $T$ does \emph{not} enter the \code{GINEConv} encoder; it enters
+solely through the thermodynamic basis functions in Panel~B.
+
+\subsubsection{Thermodynamic (Orthogonalized Apelblat / Clarke--Glew) Head}
+From the concatenated embedding $[z_u; z_v]$, a 2-layer MLP outputs three physical
+parameters $(A, B, C)$ per $(u, v)$ pair, defining an analytical solubility curve:
+\begin{equation}
+  \logS(u, v, T) = A(u, v) + B(u, v)\,\phi_1(T) + C(u, v)\,\phi_2(T),
+  \label{eq:apelblat}
+\end{equation}
+using two orthogonalized basis functions centered at reference temperature
+$T_0 = 298.15\ \mathrm{K}$:
+\begin{equation}
+  \phi_1(T) = \frac{1000}{T_0} - \frac{1000}{T},
+  \qquad
+  \phi_2(T) = 50\left(\ln\frac{T}{T_0} + \frac{T_0}{T} - 1\right).
+  \label{eq:thermo-basis}
+\end{equation}
+This parameterization has three clean physical properties:
+\begin{itemize}[leftmargin=1.8em]
+  \item \textbf{Room-temperature intercept:} $\phi_1(T_0) = \phi_2(T_0) = 0$, so
+        $A(u, v) = \logS(u, v, 298.15\ \mathrm{K})$ directly.
+  \item \textbf{Decoupled curvature:} $\phi_2'(T_0) = 0$, so $\phi_2(T)$ captures pure
+        heat-capacity curvature ($\dCp$) without shifting the room-temperature slope.
+  \item \textbf{Apparent enthalpy of solution:} By the van 't Hoff equation
+        $\frac{\partial \ln S}{\partial (-1/T)} = \dH / R$, converting natural log to
+        $\log_{10}$ and $1/T$ to $1000/T$ yields:
+        \begin{equation}
+          \dH(u, v) = \ln(10)\cdot R \cdot B(u, v)
+          \approx 2.302585 \times 8.314463 \cdot B(u, v)
+          \approx 19.145\, B(u, v)\ \mathrm{kJ/mol}.
+          \label{eq:dh-sol}
+        \end{equation}
+\end{itemize}
+
+\subsubsection{Antisymmetric Pairwise Head}
+For two solvent/temperature conditions $(a, T_a)$ and $(b, T_b)$ of the same solute $u$,
+the pairwise difference $\Delta_{ab} \approx \logS(u, b, T_b) - \logS(u, a, T_a)$ is
+predicted as:
+\begin{equation}
+  \Delta_{ab} =
+  \underbrace{\tfrac{1}{2}\big[\psi(z_u, z_a, z_b) - \psi(z_u, z_b, z_a)\big]}_{\Delta A(u,\, a \to b)\ \text{at } T_0}
+  \;+\; \big[B\phi_1 + C\phi_2\big]_{b, T_b}
+  \;-\; \big[B\phi_1 + C\phi_2\big]_{a, T_a},
+  \label{eq:pairwise-head}
+\end{equation}
+where the $B$ and $C$ parameters are \emph{shared directly from the thermodynamic head}
+above. Equation~\eqref{eq:pairwise-head} enforces two exact structural invariants:
+\begin{enumerate}[leftmargin=1.8em]
+  \item \textbf{Exact antisymmetry and zero self-difference:} Swapping
+        $(a, T_a) \leftrightarrow (b, T_b)$ negates every term, so
+        $\Delta_{ab} \equiv -\Delta_{ba}$ and $\Delta_{aa} \equiv 0$ by construction.
+  \item \textbf{Crystal-free enthalpy supervision:} For any \emph{within-solvent
+        temperature pair} ($a = b$, $T_a \ne T_b$), the reference term
+        $\psi(z_u, z_a, z_a) - \psi(z_u, z_a, z_a) \equiv 0$ vanishes identically, so
+        temperature pairs supervise solvent-specific $B(u, a)$ and $C(u, a)$ directly
+        with zero crystal-lattice interference.
+\end{enumerate}
+
+\subsubsection{Joint Multi-Task Loss and Why \texorpdfstring{$w_{\mathrm{abs}} = 0.4$}{w\_abs = 0.4}}
+Using the training-set mean $\mu_y$ and standard deviation $\sigma_y$ of $\logS$, the
+training objective is:
+\begin{equation}
+  \mathcal{L}
+  = 0.4 \cdot \mathcal{L}_{\mathrm{Huber}}\!\left(\hat{y}_{\mathrm{norm}},\, \frac{y - \mu_y}{\sigma_y}\right)
+  + 1.0 \cdot \mathcal{L}_{\mathrm{Huber}}\!\left(\hat{\Delta}_{\mathrm{norm}},\, \frac{y_b - y_a}{\sigma_y}\right),
+  \label{eq:total-loss}
+\end{equation}
+where both terms use smooth $L_1$ (Huber) loss with $\delta = 1.0$ (quadratic for
+residuals $\le 1\sigma_y$, linear beyond $1\sigma_y$ to damp experimental outliers).
+
+\begin{notebox}[Rationale for the $0.4$ Absolute Loss Weight]
+Because both losses act on identically standardized targets, weighting the absolute loss
+at $0.4$ relative to $1.0$ for the pairwise loss ensures that \emph{crystal-free pairwise
+differences} are the primary gradient signal shaping the shared \code{GINEConv} encoders,
+while preserving enough absolute supervision to calibrate the intercept $A(u, v)$ for
+anchor-free predictions. Empirically (Experiment~1 on BigSolDB~v2.2), this joint framing
+($0.4 / 1.0$) outperforms pure absolute regression ($1.0 / 0.0$) on both cross-solvent
+ranking ($\rho = 0.705$ vs.\ $0.592$) and absolute $\logS$ MAE ($0.655$ vs.\ $0.701$).
+The weight is a principled default in \code{TrainConfig::default()} and can be overridden
+via \code{--abs-weight}.
+\end{notebox}
+
+\subsubsection{Weighted Least-Squares (WLS) Ranking}
+At inference time over $N$ solvent conditions, all $\binom{N}{2}$ pairwise predictions
+$\Delta_{ij}$ (weight $w_{ij} = 1$) and anchors $y_k$ (weight $u_k$) are reconciled into
+calibrated solubilities $s = (s_1, \dots, s_N)^\top$ by solving:
+\begin{equation}
+  s^{\star} = \arg\min_{s \in \mathbb{R}^N}
+  \left[
+    \sum_{1 \le i < j \le N} w_{ij}\,\big(s_j - s_i - \Delta_{ij}\big)^2
+    \;+\; \sum_{k} u_k\,\big(s_{i_k} - y_k\big)^2
+  \right].
+  \label{eq:wls-obj}
+\end{equation}
+In code, model anchors and experimental lab anchors are mutually exclusive (\code{if/else}):
+\begin{itemize}[leftmargin=1.8em]
+  \item \textbf{No lab measurements (default):} every solvent $i$ receives a weak model
+        anchor $y_i = \hat{y}_{\mathrm{abs},i}$ with $u_i = 0.25$ (4:1 pair-to-anchor
+        weighting).
+  \item \textbf{With lab measurements:} experimental anchors \emph{replace} the model
+        anchors with $u_k = 100.0$, anchoring the scale tightly to measured data while
+        preserving predicted pairwise shifts to all unmeasured solvents.
+\end{itemize}
+
+% -----------------------------------------------------------------------------
+\subsection{Level 3 --- Exact Implementation-Level Equations}
+\label{sec:level3}
+% -----------------------------------------------------------------------------
+
+\subsubsection{\code{MolEncoder}: \code{GINEConv} and \code{GatedAttentionReadout}}
+Each molecule is represented as a directed graph $G = (V, E)$ with atom feature vectors
+$x_v \in \mathbb{R}^{d_{\mathrm{node}}}$ and bond feature vectors
+$e_{u \to v} \in \mathbb{R}^{d_{\mathrm{edge}}}$ (each covalent bond appears as both
+$u \to v$ and $v \to u$). All graphs in a mini-batch are packed into one disjoint
+super-graph (\code{BatchedGraph}) so linear projections execute as single large GEMM calls.
+
+\paragraph{1. Input projection.}
+\begin{equation}
+  h_v^{(0)} = \SiLU\!\Big(\LayerNorm\!\big(W_{\mathrm{in}} x_v + b_{\mathrm{in}}\big)\Big)
+  \in \mathbb{R}^{D},
+  \qquad \SiLU(t) = \frac{t}{1 + e^{-t}},
+\end{equation}
+with default hidden width $D = 96$ and $\LayerNorm$ stability constant
+$\varepsilon = 10^{-5}$.
+
+\paragraph{2. Message passing ($L = 3$ \code{GINEConv} blocks, $\ell = 0, 1, 2$).}
+For every directed edge $(u \to v) \in E$ and every node $v \in V$:
+\begin{align}
+  m_{u \to v}^{(\ell)} &= \SiLU\!\big(h_u^{(\ell)} + W_e^{(\ell)} e_{u \to v} + b_e^{(\ell)}\big), \\
+  c_v^{(\ell)} &= h_v^{(\ell)} + \sum_{u \in \mathcal{N}(v)} m_{u \to v}^{(\ell)}, \\
+  h_v^{(\ell+1)} &= \LayerNorm\!\Big(h_v^{(\ell)} + W_2^{(\ell)}\,\SiLU\!\big(W_1^{(\ell)} c_v^{(\ell)} + b_1^{(\ell)}\big) + b_2^{(\ell)}\Big).
+\end{align}
+
+\paragraph{3. Gated attention graph readout.}
+Atom representations $h_v^{(L)}$ are pooled to a graph embedding $z_G \in \mathbb{R}^D$
+via segment softmax over each molecule's atoms:
+\begin{equation}
+  \alpha_v =
+  \frac{\exp\!\big(w_{\mathrm{gate}}^\top h_v^{(L)} + b_{\mathrm{gate}}\big)}
+       {\sum_{v' \in V} \exp\!\big(w_{\mathrm{gate}}^\top h_{v'}^{(L)} + b_{\mathrm{gate}}\big)},
+  \qquad
+  z_G = \sum_{v \in V} \alpha_v\,\big(W_{\mathrm{val}} h_v^{(L)} + b_{\mathrm{val}}\big).
+\end{equation}
+\code{solute\_encoder} and \code{solvent\_encoder} share this identical architecture with
+independent learnable parameters (total model size: $198{,}726$ parameters at $L=3, D=96$,
+stored in \code{f16} as a $388.2\ \mathrm{KiB}$ checkpoint).
+
+\subsubsection{MLP Heads, Normalization, and Physical Rescaling}
+Temperature is clamped to $T \in [100, 1000]\ \mathrm{K}$ prior to evaluating
+$\phi_1(T), \phi_2(T)$ in \eqref{eq:thermo-basis}.
+
+\paragraph{Absolute / thermodynamic head} (\code{abs\_fc1}: $2D \to D$, \code{abs\_fc2}: $D \to 3$):
+\begin{equation}
+  \begin{bmatrix} \tilde{A} \\ \tilde{B} \\ \tilde{C} \end{bmatrix}
+  = W_{\mathrm{abs},2}\,\SiLU\!\big(W_{\mathrm{abs},1}[z_u; z_v] + b_{\mathrm{abs},1}\big) + b_{\mathrm{abs},2}.
+\end{equation}
+During training (standardized units):
+\begin{equation}
+  \hat{y}_{\mathrm{norm}}(u, v, T) = \tilde{A} + \tilde{B}\phi_1(T) + \tilde{C}\phi_2(T),
+  \qquad
+  \tau_{\mathrm{norm}}(u, v, T) = \tilde{B}\phi_1(T) + \tilde{C}\phi_2(T).
+\end{equation}
+At inference, physical parameters in $\log_{10}(\mathrm{mol/L})$ units are recovered by:
+\begin{equation}
+  A = \sigma_y \tilde{A} + \mu_y,
+  \qquad
+  B = \sigma_y \tilde{B},
+  \qquad
+  C = \sigma_y \tilde{C}.
+\end{equation}
+
+\paragraph{Antisymmetric pairwise head} (\code{pair\_fc1}: $3D \to D$, \code{pair\_fc2}: $D \to 1$):
+\begin{equation}
+  \psi(z_u, z_a, z_b)
+  = W_{\mathrm{pair},2}\,\SiLU\!\big(W_{\mathrm{pair},1}[z_u; z_a; z_b] + b_{\mathrm{pair},1}\big) + b_{\mathrm{pair},2},
+\end{equation}
+\begin{equation}
+  \hat{\Delta}_{\mathrm{norm}}
+  = \tfrac{1}{2}\big(\psi(z_u, z_a, z_b) - \psi(z_u, z_b, z_a)\big)
+  + \tau_{\mathrm{norm}}(u, b, T_b) - \tau_{\mathrm{norm}}(u, a, T_a),
+\end{equation}
+with physical difference $\Delta_{ab} = \sigma_y \hat{\Delta}_{\mathrm{norm}}$.
+
+\subsubsection{Huber Loss}
+For $M$ predictions $\hat{p}_m$ and targets $t_m$ with threshold $\delta = 1.0$:
+\begin{equation}
+  \mathcal{L}_{\mathrm{Huber}}(\hat{p}, t)
+  = \frac{1}{M} \sum_{m=1}^{M} \ell_{\delta}(\hat{p}_m - t_m),
+  \qquad
+  \ell_{\delta}(r) =
+  \begin{cases}
+    \tfrac{1}{2} r^2, & |r| \le \delta, \\[4pt]
+    \delta\big(|r| - \tfrac{1}{2}\delta\big), & |r| > \delta.
+  \end{cases}
+\end{equation}
+
+\subsubsection{WLS Normal Equations and Multi-Point Slope Calibration}
+Setting the gradient of \eqref{eq:wls-obj} with respect to $s \in \mathbb{R}^N$ to zero
+yields a dense $N \times N$ symmetric linear system solved via Gaussian elimination with
+partial pivoting:
+\begin{equation}
+  \big(L_W + \diag(u) + 10^{-12} I\big)\, s = r,
+  \label{eq:wls-normal}
+\end{equation}
+where $L_W$ is the weighted graph Laplacian of the pairwise graph:
+\begin{equation}
+  (L_W)_{ii} = \sum_{j \ne i} w_{ij},
+  \qquad
+  (L_W)_{ij} = -w_{ij}\;\; (i \ne j),
+\end{equation}
+\begin{equation}
+  r_i = \sum_{j:\, i \to j} (-w_{ij}\Delta_{ij})
+      + \sum_{j:\, j \to i} (+w_{ji}\Delta_{ji})
+      + \sum_{k:\, i_k = i} u_k y_k.
+\end{equation}
+For any connected component $C$ having no positive-weight anchor (pure-relative mode), the
+solver adds a zero-mean gauge $\frac{1}{|C|}\mathbf{1}_C \mathbf{1}_C^\top$ to the
+left-hand matrix so $\sum_{i \in C} s_i = 0$ uniquely fixes the arbitrary constant shift.
+
+\paragraph{Analytical temperature curves (\code{predict\_t\_curves}).}
+For the \code{VantHoff} and \code{Apelblat} heads, the GNN and pairwise ranker are
+evaluated \emph{once} per base solvent at $T_0$ (yielding a $10\text{--}30\times$ speedup
+over an expanded solvent--temperature grid):
+\begin{enumerate}[leftmargin=1.8em]
+  \item \textbf{Multi-temperature slope calibration:} If a solvent $i$ has $\ge 2$
+        experimental anchors $\{(T_k, y_k)\}$ spanning $\ge 5\ \mathrm{K}$, its van 't
+        Hoff slope $B_i$ is updated via ridge shrinkage toward the GNN prior
+        $B_i^{\mathrm{prior}}$ using $x_k = \phi_1(T_k)$ and curvature-adjusted residuals
+        $r_k = y_k - C_i \phi_2(T_k)$:
+        \begin{equation}
+          B_i \leftarrow
+          \frac{w_{\mathrm{anc}}\sum_k (x_k - \bar{x})(r_k - \bar{r}) + w_{\mathrm{prior}}\,B_i^{\mathrm{prior}}}
+               {w_{\mathrm{anc}}\sum_k (x_k - \bar{x})^2 + w_{\mathrm{prior}}},
+          \qquad
+          w_{\mathrm{anc}} = 100,\;\; w_{\mathrm{prior}} = 0.25.
+        \end{equation}
+  \item \textbf{Reference-temperature WLS calibration:} Experimental anchors are shifted
+        to $T_0$ via $y_k^{(0)} = y_k - [B_i \phi_1(T_k) + C_i \phi_2(T_k)]$ and solved
+        once via \eqref{eq:wls-normal} to obtain calibrated intercepts $A_i^{\mathrm{cal}}$.
+  \item \textbf{Closed-form curve evaluation:} Solubility at any requested temperature $T$
+        is evaluated in $O(1)$ time as:
+        \begin{equation}
+          \logS_i(T) = A_i^{\mathrm{cal}} + B_i\,\phi_1(T) + C_i\,\phi_2(T).
+        \end{equation}
+\end{enumerate}
+
+% -----------------------------------------------------------------------------
+\subsection{Source Code Cross-Reference}
+\label{sec:code-xref}
+% -----------------------------------------------------------------------------
+
+Table~\ref{tab:code-xref} maps every component described above to its exact location in
+the repository.
+
+\begin{table}[h!]
+  \centering
+  \footnotesize
+  \caption{Cross-reference between mathematical components and Rust source locations under \code{sm3/crates/}.}
+  \label{tab:code-xref}
+  \begin{tabular}{@{} >{\raggedright\arraybackslash}p{4.5cm} >{\raggedright\arraybackslash}p{4.8cm} >{\raggedright\arraybackslash}p{5.5cm} @{}}
+    \toprule
+    \textbf{Component} & \textbf{File} & \textbf{Symbol / Lines} \\
+    \midrule
+    Default model dims ($L=3, D=96$, \code{Apelblat}) &
+      \code{solvmate-nn/src/model.rs} &
+      \code{ModelConfig::default} (L149--159) \\
+    \code{GINEConv} + \code{GatedAttentionReadout} &
+      \code{solvmate-nn/src/gnn.rs} &
+      \code{GineLayer}, \code{MolEncoder} (L157--323) \\
+    Mixture embedding $\sum_r f_r z_{s_r}$ &
+      \code{solvmate-nn/src/model.rs} &
+      \code{encode\_solute\_and\_solvents} (L691--755) \\
+    Basis $(\phi_1, \phi_2)$ \& $19.145\,B$ constant &
+      \code{solvmate-nn/src/model.rs} &
+      \code{VAN\_T\_HOFF\_KJ\_PER\_B}, \code{encode\_thermo\_basis} (L31--102) \\
+    Both heads + joint Huber loss &
+      \code{solvmate-nn/src/model.rs} &
+      \code{forward\_training\_batch} (L411--554) \\
+    Loss weights ($0.4 / 1.0$) &
+      \code{solvmate-nn/src/train.rs} &
+      \code{TrainConfig::default} (L28--44) \\
+    CLI \code{--abs-weight} \& ablation &
+      \code{solvmate-cli/src/main.rs} &
+      \code{cmd\_train}, \code{cmd\_ablation} (L94, L280) \\
+    Huber loss ($\delta = 1.0$) &
+      \code{solvmate-nn/src/autograd.rs} &
+      \code{Tape::huber\_loss} (L607--638) \\
+    WLS solver \& zero-mean gauge &
+      \code{solvmate-nn/src/rank.rs} &
+      \code{solve\_least\_squares} (L32--119) \\
+    Anchor calibration ($w=0.25$ vs.\ $100$) &
+      \code{solvmate-nn/src/model.rs} &
+      \code{rank\_solvents} (L795--845) \\
+    Analytical $T$-curves \& slope ridge &
+      \code{solvmate-nn/src/model.rs} &
+      \code{predict\_t\_curves} (L914--1066) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+% =============================================================================
+% Future chapters to add:
+% \section{Datasets, Splitting, and Leak-Free Validation Protocol}
+% \section{Benchmark & Ablation Results (Experiments 1--6)}
+% \section{CLI, Web Workbench, and WASM C-ABI Reference}
+% =============================================================================
+
+\end{document}
