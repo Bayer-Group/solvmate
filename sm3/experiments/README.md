@@ -216,4 +216,19 @@ python3 experiments/run_external_validation.py
   * Across the core drug-like range `0.2–0.8`, **solvent ranking stays remarkably stable** (`All-Cond ρ = 0.75–0.81`, `CS ρ = 0.66–0.77`), while **absolute $\log S$ MAE improves steadily by ~40%** (`1.49 → 0.92–1.01 → 0.59 log units` at `0.6–0.8`).
   * **Top-5 Mean Tanimoto** shows an even cleaner monotonic drop in absolute MAE across populated bins (`1.83 → 1.12 → 0.97 → 1.02 → 0.72 → 0.56` from `0.0–0.1` to `0.5–0.6`) and avoids single-neighbor binary-ECFP4 chain-length saturation artifacts.
 
+---
+
+## Experiment 6 — Head-to-Head Comparison Against Solvmate 1.0 (Tiers 1 & 2)
+
+Full plan, reproducible runner, per-solute TSVs, and statistical analysis live in [`sm1_vs_sm3/README.md`](./sm1_vs_sm3/README.md) ([`sm1_vs_sm3/PLAN.md`](./sm1_vs_sm3/PLAN.md), [`sm1_vs_sm3/run_sm1_vs_sm3.py`](./sm1_vs_sm3/run_sm1_vs_sm3.py)).
+
+### Key Findings (Zero-xTB Reproducible Comparison using `990a7c5` Public DBs)
+* **Novartis OOD (`n = 294` strictly unseen drug-like solutes across `18` solvents; *Digital Discovery* 2024 `nova_as_ood` benchmark):**
+  * **Shipped Solvmate 3.0** (zero QM/xTB): Spearman $\rho = \mathbf{0.501}$ (median `0.524`), Kendall $\tau_b = \mathbf{0.421}$.
+  * **Solvmate 1.0 `xTB` + `ExtraTrees(100)`** (`--finalretrain`, 3 seeds): $\rho = 0.460 \pm 0.005$, $\tau_b = 0.376 \pm 0.004$ (**SM3 wins by `+0.041` $\rho$**, $p = 1.01 \times 10^{-4}$, `184` wins vs. `110` losses; **`+0.045` $\tau_b$**, $p = 9.50 \times 10^{-6}$).
+  * **Controlled Same-Data Ablation (SM3 trained strictly on ONSC pure-solvent data, 3 seeds, zero xTB):** $\rho = \mathbf{0.473 \pm 0.022}$, $\tau_b = \mathbf{0.392 \pm 0.020}$ — edging out `SM1 xTB ET100` (`+0.013` $\rho$; `+0.016` $\tau_b$, $p = 0.049$), significantly beating `SM1 xTB Tuned` (`+0.027` $\rho$, $p = 0.003$), and beating `SM1 CountECFP` (`0.289`) by **`+0.184` $\rho$** ($p = 3.15 \times 10^{-26}$).
+* **ONSC `open_notebook` (`n = 131` strictly BigSolDB-disjoint pure-solvent solutes):**
+  * **Zero-shot Shipped SM3** ($\rho = 0.672$, $\tau_b = 0.584$) is statistically indistinguishable from **in-distribution 5-fold CV SM1 xTB** (`ONSC+Nova`: $\rho = 0.664$, $p = 0.97$; `ONSC` only: $\rho = 0.685$, $p = 0.28$).
+
+
 
