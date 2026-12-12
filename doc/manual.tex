@@ -74,6 +74,42 @@ developed in three progressive levels:
 \end{enumerate}
 
 % -----------------------------------------------------------------------------
+\subsection{Notation and Symbols}
+\label{sec:notation}
+% -----------------------------------------------------------------------------
+
+Table~\ref{tab:notation} summarizes the symbols used throughout this section.
+
+\begin{table}[htbp]
+  \centering
+  \footnotesize
+  \caption{Summary of mathematical notation used in Solvmate 3.0 ($D = 96$, $L = 3$ by default).}
+  \label{tab:notation}
+  \begin{tabular}{@{} >{\raggedright\arraybackslash}p{2.6cm} >{\raggedright\arraybackslash}p{2.3cm} >{\raggedright\arraybackslash}p{10.1cm} @{}}
+    \toprule
+    \textbf{Symbol} & \textbf{Type / Dim} & \textbf{Meaning} \\
+    \midrule
+    $u$ & molecule & Solute molecule (e.g., an API or organic solid given as SMILES/sketch). \\
+    $v$ & solvent system & Generic solvent condition: either a pure solvent $s$ or a $k$-component mixture $\{(s_r, f_r)\}_{r=1}^k$ with mole fractions $\sum_r f_r = 1$. \\
+    $a,\; b$ & solvent systems & Two specific solvent conditions (two instances of $v$) compared head-to-head for the same solute $u$. \\
+    $z_u$ & $\mathbb{R}^{D}$ (learned) & Solute graph embedding produced by \code{solute\_encoder} (\code{GINEConv} + gated attention). \\
+    $z_v,\; z_a,\; z_b$ & $\mathbb{R}^{D}$ (learned) & Solvent-system embeddings produced by the \emph{shared} Siamese \code{solvent\_encoder} ($z_v = \sum_r f_r z_{s_r}$ for mixtures). \\
+    $T,\; T_0$ & $\mathrm{K}$ (scalar) & Temperature in Kelvin and reference temperature $T_0 = 298.15\ \mathrm{K}$ ($25\,^\circ\mathrm{C}$). \\
+    $\phi_1(T)$ & $\mathbb{R}$ (fixed) & Van 't Hoff temperature basis $\frac{1000}{T_0} - \frac{1000}{T}$; equals $0$ at $T_0$ and scales with $\dH$. \\
+    $\phi_2(T)$ & $\mathbb{R}$ (fixed) & Orthogonalized heat-capacity curvature basis $50(\ln\frac{T}{T_0} + \frac{T_0}{T} - 1)$; equals $0$ with zero derivative at $T_0$. \\
+    $A,\; B,\; C$ & $\mathbb{R}$ (predicted) & Apelblat / Clarke--Glew parameters output by the thermodynamic head from $[z_u; z_v]$: room-temperature intercept $A = \logS(T_0)$, slope $B = \dH / 19.145$, and curvature $C$. \\
+    $\psi(z_u, z_a, z_b)$ & $\mathbb{R}$ (learned MLP) & Raw (unsymmetrized) 2-layer pairwise MLP over $[z_u; z_a; z_b] \in \mathbb{R}^{3D}$. Evaluated forward and swapped to form $\tfrac{1}{2}[\psi(z_u,z_a,z_b)-\psi(z_u,z_b,z_a)]$.\textsuperscript{*} \\
+    $\Delta_{ab}$ & $\mathbb{R}$ (predicted) & Predicted solubility difference $\logS(u, b, T_b) - \logS(u, a, T_a)$, strictly antisymmetric ($\Delta_{ab} = -\Delta_{ba}$, $\Delta_{aa} = 0$). \\
+    $\mu_y,\; \sigma_y$ & $\mathbb{R}$ (dataset) & Mean and standard deviation of training-set $\logS$ values used for target standardization. \\
+    $w_{ij},\; u_k$ & $\mathbb{R}_{>0}$ (weights) & Weighted least-squares weights for pairwise differences ($w_{ij} = 1$) and anchors ($u_k = 0.25$ for model anchors, or $u_k = 100$ for lab anchors). \\
+    \bottomrule
+  \end{tabular}
+
+  \smallskip
+  \raggedright\scriptsize\textsuperscript{*}Code-reading note: in \code{model.rs} (L517--518), the local variables holding $\psi(z_u, z_a, z_b)$ and $\psi(z_u, z_b, z_a)$ are named \code{phi\_ab} and \code{phi\_ba}; this manual uses $\psi$ to keep the learned pairwise MLP notationally distinct from the fixed temperature basis functions $\phi_1, \phi_2$.
+\end{table}
+
+% -----------------------------------------------------------------------------
 \subsection{Level 1 --- High-Level Intuition}
 \label{sec:level1}
 % -----------------------------------------------------------------------------
@@ -383,7 +419,7 @@ over an expanded solvent--temperature grid):
 Table~\ref{tab:code-xref} maps every component described above to its exact location in
 the repository.
 
-\begin{table}[h!]
+\begin{table}[htbp]
   \centering
   \footnotesize
   \caption{Cross-reference between mathematical components and Rust source locations under \code{sm3/crates/}.}
