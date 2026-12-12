@@ -10,6 +10,7 @@ All experiments use the verbatim public dataset stored in [`../public_domain_dat
 * **Source:** Zenodo record `22648301` (<https://doi.org/10.5281/zenodo.22648301>), License: **CC-BY-4.0**
 * **Valid `LogS(mol/L)` subset used below:** `122,249` experimental observations across `1,624` unique organic solutes (canonical SMILES with preserved tetrahedral & E/Z stereochemistry) and `72` unique solvents (`3,503` rows without `LogS(mol/L)` or polymeric `"-"` SMILES skipped).
 * **Splitting protocol:** Deterministic **parent-grouped solute-disjoint** `80% / 10% / 10%` train / validation / test split (`1,299` / `162` / `163` solutes) via `SplitMix64` (`seed` controls both split and initialization). Solutes sharing the same stereo-stripped largest-fragment parent connectivity (hydrates, salts, enantiomers, diastereomers, racemates) or the same `PubChem_CID` (tautomers) are kept strictly together in one split to eliminate cross-split data leakage.
+* **Split files:** The exact assignments for seeds `42`, `43` and `44` are in [`splits/`](splits/README.md) (`rows.csv` per BigSolDB row, `solutes.csv` per solute), written by `solvmate export-splits`. Because the seed controls both the split and the initialization, each seed of the ablations below uses its own split.
 
 ---
 

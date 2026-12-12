@@ -42,6 +42,7 @@ fn main() -> ExitCode {
         "ablation-temp" => cmd_ablation_temp(&args[1..]),
         "rank" => cmd_rank(&args[1..]),
         "t-curve" => cmd_t_curve(&args[1..]),
+        "export-splits" => cmd_export_splits(&args[1..]),
         other => Err(format!("unknown subcommand '{other}'")),
     };
 
@@ -920,6 +921,158 @@ fn print_similarity_bins(title: &str, bins: &[SimilarityBinReport]) {
     }
 }
 
+/// Fractions used by every training/evaluation command (`train`, `eval`, `ablation*`).
+const TRAIN_FRAC: f32 = 0.8;
+const VAL_FRAC: f32 = 0.1;
+
+/// Writes the exact parent-grouped train/valid/test splits used for training to CSV files,
+/// so that the splits can be reproduced without running Solvmate.
+///
+/// For every seed, `<out>/seed<seed>/` receives:
+/// - `solutes.csv`: one row per unique (canonical) solute with its split and leakage group;
+/// - `rows.csv`: one row per data row of the input CSV with its split (`excluded` if skipped);
+/// - `train.csv`, `valid.csv`, `test.csv` (unless `--compact`): the verbatim input rows of each
+///   split with an appended `source_row` column.
+#[allow(clippy::too_many_lines)]
+fn cmd_export_splits(args: &[String]) -> Result<(), String> {
+    let mut data_path = PathBuf::from("public_domain_data/BigSolDBv2.2.csv");
+    let mut out_dir = PathBuf::from("experiments/splits");
+    let mut seeds_csv = "42,43,44".to_string();
+    let mut compact = false;
+
+    let mut i = 0_usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--data" => data_path = PathBuf::from(next_val(args, &mut i, "--data")?),
+            "--out" => out_dir = PathBuf::from(next_val(args, &mut i, "--out")?),
+            "--seeds" => seeds_csv = next_val(args, &mut i, "--seeds")?,
+            "--compact" => {
+                compact = true;
+                i += 1;
+            }
+            flag => return Err(format!("unknown export-splits flag '{flag}'")),
+        }
+    }
+    let seeds: Vec<u64> = seeds_csv
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<u64>().map_err(|_| format!("invalid seed '{s}'")))
+        .collect::<Result<_, _>>()?;
+    if seeds.is_empty() {
+        return Err("at least one seed is required".to_string());
+    }
+
+    let dataset = SolubilityDataset::load_bigsoldb_csv(&data_path)?;
+    let raw = fs::read_to_string(&data_path)
+        .map_err(|e| format!("failed to read {}: {e}", data_path.display()))?;
+    let mut lines = raw.lines();
+    let header = lines.next().ok_or("input CSV is empty")?;
+    let data_lines: Vec<&str> = lines.collect();
+
+    // Map every accepted data row to its solute (rows the loader skipped stay `None`).
+    let mut row_solute: Vec<Option<usize>> = vec![None; data_lines.len()];
+    let mut n_obs = vec![0_usize; dataset.solute_smiles.len()];
+    for obs in dataset.by_solute.iter().flatten() {
+        let slot = row_solute
+            .get_mut(obs.source_row)
+            .ok_or("observation refers to a row beyond the end of the CSV")?;
+        *slot = Some(obs.solute_id);
+        n_obs[obs.solute_id] += 1;
+    }
+
+    let groups = dataset.leakage_groups();
+    let mut group_of = vec![0_usize; dataset.solute_smiles.len()];
+    for (gi, g) in groups.iter().enumerate() {
+        for &sid in g {
+            group_of[sid] = gi;
+        }
+    }
+
+    println!(
+        "Dataset: {} rows ({} valid, {} skipped), {} solutes in {} leakage groups",
+        data_lines.len(),
+        dataset.total_observations,
+        dataset.skipped_rows,
+        dataset.solute_smiles.len(),
+        groups.len()
+    );
+
+    for &seed in &seeds {
+        let split = dataset.split_by_solute(TRAIN_FRAC, VAL_FRAC, seed);
+        let mut label: Vec<&str> = vec![""; dataset.solute_smiles.len()];
+        for (name, ids) in [
+            ("train", &split.train_solutes),
+            ("valid", &split.val_solutes),
+            ("test", &split.test_solutes),
+        ] {
+            for &sid in ids {
+                label[sid] = name;
+            }
+        }
+        if label.iter().any(|l| l.is_empty()) {
+            return Err(format!("seed {seed}: some solutes were not assigned to any split"));
+        }
+
+        let dir = out_dir.join(format!("seed{seed}"));
+        fs::create_dir_all(&dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
+
+        let mut solutes = String::from(
+            "solute_id,split,group_id,canonical_smiles,parent_key,pubchem_cid,n_observations\n",
+        );
+        for sid in 0..dataset.solute_smiles.len() {
+            let _ = writeln!(
+                solutes,
+                "{sid},{},{},{},{},{},{}",
+                label[sid],
+                group_of[sid],
+                csv_field(&dataset.solute_smiles[sid]),
+                csv_field(&dataset.solute_parent_keys[sid]),
+                dataset.solute_pubchem_cids[sid].as_deref().unwrap_or(""),
+                n_obs[sid]
+            );
+        }
+        write_file(&dir.join("solutes.csv"), &solutes)?;
+
+        let mut rows = String::from("source_row,split\n");
+        for (r, sid) in row_solute.iter().enumerate() {
+            let _ = writeln!(rows, "{r},{}", sid.map_or("excluded", |s| label[s]));
+        }
+        write_file(&dir.join("rows.csv"), &rows)?;
+
+        let mut counts = Vec::new();
+        for name in ["train", "valid", "test"] {
+            let n_solutes = label.iter().filter(|&&l| l == name).count();
+            let n_rows = row_solute.iter().filter(|s| s.is_some_and(|s| label[s] == name)).count();
+            counts.push(format!("{name} {n_solutes} solutes / {n_rows} rows"));
+            if !compact {
+                let mut out = format!("{header},source_row\n");
+                for (r, line) in data_lines.iter().enumerate() {
+                    if row_solute[r].is_some_and(|s| label[s] == name) {
+                        let _ = writeln!(out, "{line},{r}");
+                    }
+                }
+                write_file(&dir.join(format!("{name}.csv")), &out)?;
+            }
+        }
+        println!("seed {seed}: {} -> {}", counts.join(", "), dir.display());
+    }
+    Ok(())
+}
+
+/// Quotes a CSV field if it contains a comma, quote, or line break.
+fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+fn write_file(path: &std::path::Path, content: &str) -> Result<(), String> {
+    fs::write(path, content).map_err(|e| format!("failed to write {}: {e}", path.display()))
+}
+
 fn next_val(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
     let Some(val) = args.get(*i + 1) else {
         return Err(format!("missing value for {flag}"));
@@ -952,5 +1105,6 @@ fn print_usage() {
     println!("  solvmate ablation-temp --data <csv> [--epochs 40] [--hidden 96] [--layers 3] [--seeds 42,43,44] [--csv <out.csv>]");
     println!("  solvmate rank          --model <model.sm3> --solute <SMILES> [--solvents \"ethanol,water,...\"] [--anchor \"ethanol=-1.2\"]");
     println!("  solvmate t-curve       --model <model.sm3> --solute <SMILES> [--solvents \"ethanol,acetone\"] [--start -10] [--end 70] [--step 10]");
+    println!("  solvmate export-splits --data <csv> [--seeds 42,43,44] [--out experiments/splits] [--compact]");
     println!("  solvmate version");
 }

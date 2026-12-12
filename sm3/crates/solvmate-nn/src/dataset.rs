@@ -27,6 +27,9 @@ pub struct Observation {
     pub solvent_id: usize,
     pub temp_k: f32,
     pub log_s: f32,
+    /// 0-based index of the source data row in the CSV (header excluded), so that
+    /// `pandas.read_csv(path).iloc[source_row]` returns the original measurement.
+    pub source_row: usize,
 }
 
 /// Pre-featurized in-memory solubility dataset with unique molecule pools.
@@ -226,6 +229,7 @@ impl SolubilityDataset {
                 solvent_id,
                 temp_k,
                 log_s,
+                source_row: line_idx - 1,
             });
             total_observations += 1;
         }
@@ -247,23 +251,15 @@ impl SolubilityDataset {
         })
     }
 
-    /// Creates a deterministic parent-grouped solute-disjoint `(train, val, test)` split
-    /// (e.g. `0.8, 0.1, 0.1`).
+    /// Groups solutes that must never be separated across train/val/test: solutes sharing
+    /// the same stereo-stripped largest-fragment parent connectivity key (salts, hydrates,
+    /// enantiomers, diastereomers, racemates) or the same `PubChem_CID` (tautomers).
     ///
-    /// Solutes sharing the same stereo-stripped largest-fragment parent scaffold (salts,
-    /// hydrates, enantiomers, diastereomers, racemates) or the same `PubChem_CID` (tautomers)
-    /// are assigned together to strictly one split, preventing cross-split data leakage.
+    /// Groups are returned in a deterministic order (by union-find root); each group lists
+    /// its `solute_id`s in ascending order. [`Self::split_by_solute`] shuffles exactly this list.
     #[must_use]
-    pub fn split_by_solute(&self, train_frac: f32, val_frac: f32, seed: u64) -> SoluteSplit {
+    pub fn leakage_groups(&self) -> Vec<Vec<usize>> {
         let n = self.solute_graphs.len();
-        if n == 0 {
-            return SoluteSplit {
-                train_solutes: Vec::new(),
-                val_solutes: Vec::new(),
-                test_solutes: Vec::new(),
-            };
-        }
-
         // Union-find grouping solutes by parent connectivity key and PubChem CID
         let mut parent: Vec<usize> = (0..n).collect();
         let mut key_owner: HashMap<&str, usize> = HashMap::new();
@@ -293,7 +289,27 @@ impl SolubilityDataset {
             let root = uf_find(&mut parent, i);
             grouped.entry(root).or_default().push(i);
         }
-        let mut groups: Vec<Vec<usize>> = grouped.into_values().collect();
+        grouped.into_values().collect()
+    }
+
+    /// Creates a deterministic parent-grouped solute-disjoint `(train, val, test)` split
+    /// (e.g. `0.8, 0.1, 0.1`).
+    ///
+    /// Solutes sharing the same stereo-stripped largest-fragment parent scaffold (salts,
+    /// hydrates, enantiomers, diastereomers, racemates) or the same `PubChem_CID` (tautomers)
+    /// are assigned together to strictly one split, preventing cross-split data leakage.
+    #[must_use]
+    pub fn split_by_solute(&self, train_frac: f32, val_frac: f32, seed: u64) -> SoluteSplit {
+        let n = self.solute_graphs.len();
+        if n == 0 {
+            return SoluteSplit {
+                train_solutes: Vec::new(),
+                val_solutes: Vec::new(),
+                test_solutes: Vec::new(),
+            };
+        }
+
+        let mut groups = self.leakage_groups();
         let mut rng = Rng::new(seed);
         rng.shuffle(&mut groups);
 
