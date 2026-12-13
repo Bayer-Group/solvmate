@@ -602,6 +602,20 @@ fn parse_ratios(
 
 /// Curated catalog of organic & inorganic solvents covering Solvmate V1, V2 (`ESS` + `ALL`),
 /// `data/smi_to_name.json`, and `data/training_data__public_domain.db`.
+///
+/// Normal melting points (`mp_c`, °C) and boiling points (`bp_c`, °C at 1 atm) are used solely
+/// to mark approximate liquid-range bounds in the UI temperature curves (never as model inputs).
+/// Reference sources for these physical constants:
+/// - **PubChem Compound Database:** Kim, S. et al., *Nucleic Acids Res.* **2025**, 53,
+///   D1516–D1525 (<https://doi.org/10.1093/nar/gkae1059>).
+/// - **NIST Chemistry WebBook (NIST SRD 69):** Linstrom, P. J.; Mallard, W. G.,
+///   *J. Chem. Eng. Data* **2001**, 46, 1059–1063 (<https://doi.org/10.1021/je000236i>);
+///   database DOI: <https://doi.org/10.18434/T4D303>.
+/// - **CRC Handbook of Chemistry and Physics** (Section 3, *Physical Constants of Organic
+///   Compounds*): Rumble, J. R., Ed., 106th ed.; CRC Press: Boca Raton, FL, 2025–2026
+///   (ISBN 978-1032655666).
+///
+/// See `doc/solvent_catalog_references.tsv` for per-solvent PubChem CID, CAS, and audit details.
 pub const SOLVENT_CATALOG: &[SolventInfo] = &[
     // --- Water & polar protic ---
     SolventInfo { name: "water", smiles: "O", mp_c: Some(0.0), bp_c: Some(100.0), aliases: &["wasser", "h2o", "aqua"] },
