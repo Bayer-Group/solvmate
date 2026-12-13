@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""External-validation comparison figure: Solvmate 3.0 vs. Chemprop v2 vs. Solvmate 1.0.
+
+Three-panel, full-width figure (PNG + SVG + PDF) for the manuscript section
+"Generalization to external, unseen solutes":
+
+  A  cross-solvent Spearman rho (~25 degC) per benchmark
+  B  absolute log10 S MAE (mol/L) per benchmark
+  C  within-solvent Delta-T MAE (temperature-slope error) per benchmark
+
+Inputs are the committed, machine-readable outputs of the two benchmark runners,
+which themselves are computed from the raw datasets (BigSolDB v2.2, SolProp v1.2,
+MixtureSolDB, ONSC, Novartis OOD):
+
+  chemprop_vs_sm3/results/summary.json  <- run_chemprop_vs_sm3.py (3 seeds, SM3 + Chemprop)
+  sm1_vs_sm3/results/summary.json       <- run_sm1_vs_sm3.py      (3 seeds, SM1 xTB on Novartis OOD)
+
+Every plotted mean and standard deviation is recomputed here from the per-seed
+records in those files (and checked against the aggregates the runners report).
+Significance stars (panel A) use the paired per-solute Wilcoxon tests (SM3 vs. Chemprop)
+stored by the runner.
+
+Usage (from repo root; needs matplotlib, seaborn, numpy, pandas):
+  python sm3/experiments/plot_external_validation.py
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import seaborn as sns
+
+EXPERIMENTS_DIR = Path(__file__).resolve().parent
+CHEMPROP_SUMMARY = EXPERIMENTS_DIR / "chemprop_vs_sm3" / "results" / "summary.json"
+SM1_SUMMARY = EXPERIMENTS_DIR / "sm1_vs_sm3" / "results" / "summary.json"
+OUT_DIR = EXPERIMENTS_DIR / "external_validation"
+
+# Benchmarks, top to bottom: (key in summary.json, display label)
+BENCHMARKS = [
+    ("bigsoldb_test", "BigSolDB 2.2 test\n(in-domain)"),
+    ("SolProp_CombiSolu-Exp", "SolProp Exp"),
+    ("SolProp_CombiSolu-Exp-HighT", "SolProp Exp-HighT\n(273–593 K)"),
+    ("MixtureSolDB_PureEndpoints", "MixtureSolDB pure"),
+    ("ONSC_Solid_Ambient_Pure", "ONSC"),
+    ("Novartis_OOD", "Novartis OOD"),
+    ("Pooled_All_External_Pure", "Pooled external\n(pure)"),
+]
+MODELS = ["Solvmate 3.0", "Chemprop v2", "Solvmate 1.0 (xTB)"]
+COLORS = {"Solvmate 3.0": "#4c72b0", "Chemprop v2": "#8c8c8c", "Solvmate 1.0 (xTB)": "#c8c8c8"}
+METRICS = [  # (key, axis label, x-limits)
+    ("cs_rho", r"cross-solvent Spearman's $\rho$ (≈25 °C)", (0.0, 1.0)),
+    ("abs_mae", r"absolute $\log_{10} S$ MAE", (0.0, 1.9)),
+    ("temp_delta_mae", r"within-solvent $\Delta T$ MAE ($\log_{10} S$)", (0.0, 1.0)),
+]
+MIN_CS25_FOR_RANKING = 3  # benchmarks with fewer cross-solvent ranked solutes are not plotted in A
+
+
+def mean_std(values: list[float]) -> tuple[float, float]:
+    v = np.array([x for x in values if x is not None and not math.isnan(x)], dtype=float)
+    if len(v) == 0:
+        return math.nan, math.nan
+    return float(v.mean()), float(v.std(ddof=1)) if len(v) > 1 else 0.0
+
+
+def collect(cp: dict, sm1: dict) -> pd.DataFrame:
+    """One row per (benchmark, model, metric): mean, std, n, p (paired Wilcoxon vs. Chemprop)."""
+    rows = []
+    for key, label in BENCHMARKS:
+        block = cp["bigsoldb_test"] if key == "bigsoldb_test" else cp["external_benchmarks"][key]
+        tests = block.get("paired_tests", {})
+        for model, seeds_key, agg_key in [
+            ("Solvmate 3.0", "sm3_seeds", "sm3_mean_std"),
+            ("Chemprop v2", "chemprop_seeds", "chemprop_mean_std"),
+        ]:
+            for metric, _, _ in METRICS:
+                if key == "Novartis_OOD" and metric != "cs_rho":
+                    # ordinal solubility classes (1-4): absolute and temperature errors are undefined
+                    m, s = math.nan, math.nan
+                    rows.append(dict(benchmark=key, label=label, model=model, metric=metric, mean=m,
+                                     std=s, n_cs25=block["n_cs25"], p=math.nan))
+                    continue
+                m, s = mean_std([seed.get(metric, math.nan) for seed in block[seeds_key]])
+                reported = block[agg_key][metric]["mean"]
+                if not (math.isnan(m) or reported is None or math.isnan(reported)):
+                    assert abs(m - reported) < 5e-3, (key, model, metric, m, reported)
+                test = tests.get(metric if metric != "cs_rho" else "cs_rho", {})
+                rows.append(dict(
+                    benchmark=key, label=label, model=model, metric=metric, mean=m, std=s,
+                    n_cs25=block.get("n_cs25", block["sm3_seeds"][0].get("n_ranked")),
+                    p=test.get("wilcoxon_p", math.nan) if model == "Solvmate 3.0" else math.nan,
+                ))
+    # Solvmate 1.0 (xTB pairwise ExtraTrees, the configuration of the 1.0 paper) on Novartis OOD only
+    sm1_model = sm1["tier1a_tier2_novartis"]["models"]["SM1_xTB_ET100"]
+    m, s = mean_std([seed["mean_rho"] for seed in sm1_model["seed_summaries"]])
+    assert abs(m - sm1_model["mean_rho"]) < 5e-3
+    rows.append(dict(benchmark="Novartis_OOD", label=dict(BENCHMARKS)["Novartis_OOD"],
+                     model="Solvmate 1.0 (xTB)", metric="cs_rho", mean=m, std=s,
+                     n_cs25=sm1_model["seed_summaries"][0]["n_solutes"], p=math.nan))
+    return pd.DataFrame(rows)
+
+
+def stars(p: float) -> str:
+    if math.isnan(p):
+        return ""
+    return "***" if p < 1e-3 else "**" if p < 1e-2 else "*" if p < 5e-2 else "n.s."
+
+
+def draw(df: pd.DataFrame, out_dir: Path) -> None:
+    sns.set_theme(style="darkgrid", context="paper", font_scale=1.1)
+    plt.rcParams["svg.fonttype"] = "none"
+    fig, axes = plt.subplots(1, 3, figsize=(10.5, 5.4), sharey=True)
+    y_base = np.arange(len(BENCHMARKS))[::-1].astype(float)
+    bar_h = 0.26
+    offsets = {"Solvmate 3.0": bar_h, "Chemprop v2": 0.0, "Solvmate 1.0 (xTB)": -bar_h}  # legend order, top to bottom
+
+    for ax, (metric, xlabel, xlim), letter in zip(axes, METRICS, "ABC"):
+        sub = df[df.metric == metric]
+        for (key, _), y in zip(BENCHMARKS, y_base):
+            here = sub[sub.benchmark == key]
+            plotted = here.dropna(subset=["mean"])
+            note = None
+            if metric == "cs_rho" and here.n_cs25.iloc[0] < MIN_CS25_FOR_RANKING:
+                plotted, note = plotted.iloc[0:0], f"n = {int(here.n_cs25.iloc[0])} solute"
+            elif plotted.empty:
+                note = "ordinal labels" if key == "Novartis_OOD" else "single temperature"
+            if note:
+                ax.text(xlim[0] + 0.02 * (xlim[1] - xlim[0]), y, note, va="center",
+                        fontsize=8.5, color="#555555", style="italic")
+                continue
+            for _, r in plotted.iterrows():
+                yy = y + offsets[r.model]
+                ax.barh(yy, r["mean"], height=bar_h * 0.92, color=COLORS[r.model],
+                        xerr=r["std"] if r["std"] > 0 else None, ecolor="#333333",
+                        error_kw=dict(lw=0.9, capsize=2), zorder=3)
+                # Stars only for ranking: every significant cs_rho difference favours SM3, whereas the
+                # direction of the paired abs-MAE differences varies between benchmarks (see text).
+                if r.model == "Solvmate 3.0" and metric == "cs_rho":
+                    s = stars(r.p)
+                    if s:
+                        ax.text(r["mean"] + (r["std"] or 0) + 0.015 * (xlim[1] - xlim[0]), yy, s,
+                                va="center", fontsize=8, color="#222222")
+            if metric == "cs_rho" and key != "bigsoldb_test":  # cs25 count not stored for the test split
+                ax.text(xlim[1] * 0.985, y + offsets["Chemprop v2"], f"n={int(here.n_cs25.iloc[0])}",
+                        va="center", ha="right", fontsize=7.5, color="#555555")
+        ax.set_xlim(*xlim)
+        ax.set_xlabel(xlabel)
+        ax.text(-0.02 if letter != "A" else -0.42, 1.02, letter, transform=ax.transAxes,
+                fontsize=16, fontweight="bold", va="bottom")
+    axes[0].set_yticks(y_base, [lbl for _, lbl in BENCHMARKS])
+    handles = [plt.Rectangle((0, 0), 1, 1, color=COLORS[m]) for m in MODELS]
+    fig.legend(handles, MODELS, loc="lower center", ncol=3, frameon=False,
+               bbox_to_anchor=(0.55, -0.01), fontsize=10)
+    plt.tight_layout(rect=(0, 0.05, 1, 1))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for ext in ("png", "pdf", "svg"):
+        fig.savefig(out_dir / f"fig_external_validation.{ext}", dpi=300 if ext == "png" else None,
+                    bbox_inches="tight")
+    plt.close(fig)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--out-dir", default=str(OUT_DIR))
+    args = parser.parse_args()
+    cp = json.loads(CHEMPROP_SUMMARY.read_text())
+    sm1 = json.loads(SM1_SUMMARY.read_text())
+    df = collect(cp, sm1)
+    out_dir = Path(args.out_dir)
+    draw(df, out_dir)
+    df.to_csv(out_dir / "plotted_values.csv", index=False, float_format="%.4f")
+    show = df.pivot_table(index=["benchmark", "model"], columns="metric", values="mean").round(3)
+    print(show.to_string())
+    print(f"\nwrote {out_dir}/fig_external_validation.{{png,pdf,svg}} and plotted_values.csv")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
