@@ -122,8 +122,8 @@ Even without having seen a single ONSC measurement during training, **zero-shot 
 
 ### Committed Outputs (`results/`)
 - [`results/summary.json`](./results/summary.json) — Full machine-readable aggregate metrics, per-seed breakdowns, Tanimoto bins, and paired statistical tests.
-- [`results/tier1a_tier2_novartis_per_solute.tsv`](./results/tier1a_tier2_novartis_per_solute.tsv) — Per-solute Spearman $\rho$, Kendall $\tau_b$, and BigSolDB Max/Top-5 Tanimoto for all `310` strictly unseen Novartis solutes across all 6 models.
-- [`results/tier1b_onsc_per_solute.tsv`](./results/tier1b_onsc_per_solute.tsv) — Per-solute Spearman $\rho$, Kendall $\tau_b$, and absolute MAE for all `131` strictly BigSolDB-disjoint ONSC solutes across all 4 models.
+- [`results/tier1a_tier2_novartis_public_domain_per_solute.tsv`](./results/tier1a_tier2_novartis_public_domain_per_solute.tsv) — Per-solute Spearman $\rho$, Kendall $\tau_b$, and BigSolDB Max/Top-5 Tanimoto for all `310` strictly unseen Novartis solutes across all 6 models.
+- [`results/tier1b_onsc_public_domain_per_solute.tsv`](./results/tier1b_onsc_public_domain_per_solute.tsv) — Per-solute Spearman $\rho$, Kendall $\tau_b$, and absolute MAE for all `131` strictly BigSolDB-disjoint ONSC solutes across all 4 models.
 
 ### How to Reproduce
 From the repository root:

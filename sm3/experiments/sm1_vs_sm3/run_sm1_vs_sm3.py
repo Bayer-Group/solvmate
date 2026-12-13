@@ -873,7 +873,7 @@ def main() -> int:
         nova_tani_rows.append(row)
 
     # Save per-solute Novartis CSV
-    nova_sol_out = RESULTS_DIR / "tier1a_tier2_novartis_per_solute.tsv"
+    nova_sol_out = RESULTS_DIR / "tier1a_tier2_novartis_public_domain_per_solute.tsv"
     with nova_sol_out.open("w", encoding="utf-8", newline="") as f:
         model_keys = list(tier1a_models.keys())
         cols = ["solute_id", "smiles", "n_solvents", "max_tanimoto_bigsoldb", "top5_tanimoto_bigsoldb"]
@@ -1062,7 +1062,7 @@ def main() -> int:
         )
 
     # Save ONSC per-solute TSV
-    onsc_sol_out = RESULTS_DIR / "tier1b_onsc_per_solute.tsv"
+    onsc_sol_out = RESULTS_DIR / "tier1b_onsc_public_domain_per_solute.tsv"
     with onsc_sol_out.open("w", encoding="utf-8", newline="") as f:
         mkeys = list(tier1b_results.keys())
         cols = ["solute_id", "smiles", "n_solvents", "max_tanimoto_bigsoldb"]

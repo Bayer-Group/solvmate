@@ -615,7 +615,7 @@ fn parse_ratios(
 ///   Compounds*): Rumble, J. R., Ed., 106th ed.; CRC Press: Boca Raton, FL, 2025–2026
 ///   (ISBN 978-1032655666).
 ///
-/// See `doc/solvent_catalog_references.tsv` for per-solvent PubChem CID, CAS, and audit details.
+/// See `doc/solvent_catalog_public_domain_references.tsv` for per-solvent PubChem CID, CAS, and audit details.
 pub const SOLVENT_CATALOG: &[SolventInfo] = &[
     // --- Water & polar protic ---
     SolventInfo { name: "water", smiles: "O", mp_c: Some(0.0), bp_c: Some(100.0), aliases: &["wasser", "h2o", "aqua"] },
