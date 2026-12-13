@@ -1096,12 +1096,12 @@ fn print_usage() {
     println!();
     println!("Usage:");
     println!(
-        "  solvmate train         --data <csv> --out <model.sm3> [--epochs 40] [--hidden {}] [--layers {}] [--temp-head apelblat|vanthoff|mlp] [--lr 0.002] [--seed 42] [--f32]",
+        "  solvmate train         --data <csv> --out <model.sm3> [--epochs 40] [--hidden {}] [--layers {}] [--temp-head vanthoff|apelblat|mlp] [--lr 0.002] [--seed 42] [--f32]",
         def_cfg.hidden_dim, def_cfg.num_layers
     );
     println!("  solvmate eval          --data <csv> --model <model.sm3> [--seed 42]");
     println!("  solvmate validate-ext  --model <model.sm3> --train-data <bigsoldb.csv> --ext-data <ext.tsv> [--name <label>] [--seed 42] [--out-solutes <tsv>] [--out-bins <csv>]");
-    println!("  solvmate ablation      --data <csv> [--epochs 40] [--hidden 96] [--layers 3] [--temp-head apelblat|vanthoff|mlp] [--seeds 42,43,44] [--csv <out.csv>]");
+    println!("  solvmate ablation      --data <csv> [--epochs 40] [--hidden 96] [--layers 3] [--temp-head vanthoff|apelblat|mlp] [--seeds 42,43,44] [--csv <out.csv>]");
     println!("  solvmate ablation-temp --data <csv> [--epochs 40] [--hidden 96] [--layers 3] [--seeds 42,43,44] [--csv <out.csv>]");
     println!("  solvmate rank          --model <model.sm3> --solute <SMILES> [--solvents \"ethanol,water,...\"] [--anchor \"ethanol=-1.2\"]");
     println!("  solvmate t-curve       --model <model.sm3> --solute <SMILES> [--solvents \"ethanol,acetone\"] [--start -10] [--end 70] [--step 10]");

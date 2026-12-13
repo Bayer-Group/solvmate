@@ -98,7 +98,7 @@ def sm3_binary_mixtures(seed: int, tmp: Path) -> dict:
         _, mixtures, _ = extract_mixturesoldb(MIXTURESOLDB_ZIP, build_solvent_molar_density_table(BIGSOLDB_CSV))
         write_tsv(ext, mixtures)
     subprocess.run([str(cli), "train", "--data", str(BIGSOLDB_CSV), "--out", str(model), "--epochs", "60",
-                    "--hidden", "96", "--layers", "3", "--temp-head", "apelblat", "--seed", str(seed)],
+                    "--hidden", "96", "--layers", "3", "--temp-head", "vanthoff", "--seed", str(seed), "--eval-every", "10"],
                    check=True, capture_output=True)
     out = subprocess.run([str(cli), "validate-ext", "--model", str(model), "--train-data", str(BIGSOLDB_CSV),
                           "--ext-data", str(ext), "--name", BINARY, "--seed", str(seed)],

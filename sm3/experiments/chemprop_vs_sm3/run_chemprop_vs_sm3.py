@@ -3,7 +3,7 @@
 
 Trains standard Chemprop v2 (`MulticomponentMPNN`, two separate `BondMessagePassing`
 D-MPNN encoders with `d_h = 300`, `depth = 3`, `637,801` params, + temperature `x_d`)
-and Solvmate 3.0 (`GINEConv` + `Apelblat`, `hidden = 96`, `layers = 3`, `198,726` params)
+and Solvmate 3.0 (`GINEConv` + van 't Hoff head, `hidden = 96`, `layers = 3`, `198,629` params)
 on the EXACT same parent-grouped `BigSolDB v2.2` splits (`seeds = 42, 43, 44`, exported
 by `solvmate export-splits`), and evaluates both models under identical leak-free
 protocols and metrics across:
@@ -83,6 +83,8 @@ from run_external_validation import (  # noqa: E402
 )
 
 DEFAULT_TEMP_K = 298.15
+SM3_TEMP_HEAD = "vanthoff"  # temperature head of the released Solvmate 3.0 model
+SM3_N_PARAMS = 198_629
 VAN_T_HOFF_KJ_PER_B = math.log(10.0) * 8.314_462_618  # 19.14473...
 
 
@@ -124,8 +126,8 @@ def ensure_sm3_models(cli: Path, seeds: list[int], sm3_epochs: int = 60) -> dict
     CKPT_DIR.mkdir(parents=True, exist_ok=True)
     out: dict[int, tuple[Path, float]] = {}
     for seed in seeds:
-        mpath = CKPT_DIR / f"sm3_seed{seed}.sm3"
-        tpath = CKPT_DIR / f"sm3_seed{seed}_train_sec.txt"
+        mpath = CKPT_DIR / f"sm3_{SM3_TEMP_HEAD}_seed{seed}.sm3"
+        tpath = CKPT_DIR / f"sm3_{SM3_TEMP_HEAD}_seed{seed}_train_sec.txt"
         if mpath.exists() and tpath.exists():
             out[seed] = (mpath, float(tpath.read_text().strip()))
             continue
@@ -139,7 +141,7 @@ def ensure_sm3_models(cli: Path, seeds: list[int], sm3_epochs: int = 60) -> dict
                 "--epochs", str(sm3_epochs),
                 "--hidden", "96",
                 "--layers", "3",
-                "--temp-head", "apelblat",
+                "--temp-head", SM3_TEMP_HEAD,
                 "--seed", str(seed),
                 "--eval-every", "10",
             ],
@@ -871,7 +873,7 @@ def write_latex_table(summary: dict, tex_path: Path) -> None:
         r"\centering",
         r"\caption{Three-seed comparison (seeds "
         + seeds_str
-        + r", mean $\pm$ SD) of Solvmate~3.0 (\textsc{GINEConv} + Apelblat, 198{,}726 parameters) "
+        + r", mean $\pm$ SD) of Solvmate~3.0 (\textsc{GINEConv} + van~'t~Hoff, 198{,}629 parameters) "
         + r"against Chemprop~v2 (\texttt{MulticomponentMPNN}, 637{,}801 parameters) trained on identical "
         + r"parent-grouped BigSolDB~2.2 splits and evaluated on strictly BigSolDB-disjoint external hold-out "
         + r"benchmarks. Bold indicates the better mean on each benchmark.}",
@@ -1043,7 +1045,7 @@ def main() -> int:
             cp_metas[seed] = train_chemprop_seed(seed, epochs=args.epochs, batch_size=args.batch_size, threads=args.threads)
 
     # 2. Train/load Solvmate 3.0 checkpoints for all seeds (exact matching splits)
-    print("\nEnsuring 3-seed Solvmate 3.0 checkpoints (epochs=60, hidden=96, layers=3, apelblat)...")
+    print(f"\nEnsuring 3-seed Solvmate 3.0 checkpoints (epochs=60, hidden=96, layers=3, {SM3_TEMP_HEAD})...")
     sm3_models = ensure_sm3_models(cli, seeds, sm3_epochs=60)
 
     # 3. Extract external pure-solvent datasets verbatim from validation/ + legacy Novartis
@@ -1265,8 +1267,8 @@ def main() -> int:
             "mean_ckpt_mb": float(np.mean([cp_metas[s]["ckpt_bytes"] for s in seeds]) / 1024 / 1024),
         },
         "sm3_config": {
-            "architecture": "Siamese GINEConv (hidden=96, layers=3, temp_head=apelblat, joint abs=0.4/pair=1.0)",
-            "n_params": 198726,
+            "architecture": f"Siamese GINEConv (hidden=96, layers=3, temp_head={SM3_TEMP_HEAD}, joint abs=0.4/pair=1.0)",
+            "n_params": SM3_N_PARAMS,
             "epochs": 60,
             "mean_train_sec": float(np.mean([sm3_models[s][1] for s in seeds])),
             "ckpt_kib": float(sm3_models[seeds[0]][0].stat().st_size / 1024),

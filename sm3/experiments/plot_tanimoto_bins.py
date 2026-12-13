@@ -59,7 +59,7 @@ def tanimoto_bins(tmp: Path) -> pd.DataFrame:
     per_seed = []
     for seed in SEEDS:  # Tanimoto bins are relative to each seed's training split
         subprocess.run([str(cli), "train", "--data", str(BIGSOLDB_CSV), "--out", str(tmp / "sm3.sm3"),
-                        "--epochs", "60", "--hidden", "96", "--layers", "3", "--temp-head", "apelblat",
+                        "--epochs", "60", "--hidden", "96", "--layers", "3", "--temp-head", "vanthoff", "--eval-every", "10",
                         "--seed", str(seed)], check=True, capture_output=True)
         subprocess.run([str(cli), "validate-ext", "--model", str(tmp / "sm3.sm3"), "--train-data", str(BIGSOLDB_CSV),
                         "--ext-data", str(tmp / "pooled.tsv"), "--name", "Pooled_All_External",

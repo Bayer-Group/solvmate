@@ -49,7 +49,7 @@ def predict() -> tuple[pd.DataFrame, pd.DataFrame]:
     with tempfile.TemporaryDirectory(prefix="sm3_examples_") as tmp:
         model = str(Path(tmp) / "sm3.sm3")
         run("train", "--data", str(BIGSOLDB_CSV), "--out", model, "--epochs", "60", "--hidden", "96",
-            "--layers", "3", "--temp-head", "apelblat", "--seed", "42")
+            "--layers", "3", "--temp-head", "vanthoff", "--seed", "42", "--eval-every", "10")
         ranking = run("rank", "--model", model, "--solute", ASPIRIN, "--solvents", RANK_SOLVENTS)
         curves = run("t-curve", "--model", model, "--solute", ASPIRIN, "--solvents", ",".join(CURVES),
                      "--start", "-10", "--end", "70", "--step", "5")
