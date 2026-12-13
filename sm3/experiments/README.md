@@ -231,5 +231,22 @@ Full plan, reproducible runner, per-solute TSVs, and statistical analysis live i
 * **ONSC `open_notebook` (`n = 131` strictly BigSolDB-disjoint pure-solvent solutes):**
   * **Zero-shot Shipped SM3** ($\rho = 0.672$, $\tau_b = 0.584$) is statistically indistinguishable from **in-distribution 5-fold CV SM1 xTB** (`ONSC+Nova`: $\rho = 0.664$, $p = 0.97$; `ONSC` only: $\rho = 0.685$, $p = 0.28$).
 
+---
+
+## Experiment 7 — External Baseline Comparison: Chemprop v2 (`MulticomponentMPNN`) vs. Solvmate 3.0
+
+Full protocol, 3-seed tables (`seeds = 42, 43, 44`), paired Wilcoxon/bootstrap statistics, ECFP4 Tanimoto stratification, and reproduction commands live in [`chemprop_vs_sm3/README.md`](./chemprop_vs_sm3/README.md) ([`chemprop_vs_sm3/run_chemprop_vs_sm3.py`](./chemprop_vs_sm3/run_chemprop_vs_sm3.py), [`chemprop_vs_sm3/results/summary.json`](./chemprop_vs_sm3/results/summary.json)).
+
+### Key Findings (Identical 3-Seed Parent-Grouped `BigSolDB v2.2` Splits)
+* **Cross-solvent ranking (primary metric):** Solvmate 3.0 consistently outperforms `chemprop 2.3.1` (`MulticomponentMPNN`, `637,801` params, `x_d = [t_lin, t_vh]`) across every benchmark:
+  * **BigSolDB v2.2 TEST:** CS25 $\rho = \mathbf{0.697 \pm 0.051}$ vs. `0.638 ± 0.033`; All-Cond $\rho = \mathbf{0.807 \pm 0.029}$ vs. `0.713 ± 0.026`.
+  * **Pooled All External (Pure Only, `n = 165` paired CS25):** CS25 $\rho = \mathbf{0.666 \pm 0.022}$ vs. `0.606 ± 0.034` (**paired $\Delta\rho = +0.072$**, $p = 6.28 \times 10^{-5}$, `101` wins vs. `44` losses); SM3 beats Chemprop in every populated core drug-like Max-Tanimoto bin (`0.2–0.8`).
+  * **MixtureSolDB Pure Endpoints (`n = 21` CS25):** CS25 $\rho = \mathbf{0.845 \pm 0.025}$ vs. `0.597 ± 0.091` (**paired $\Delta\rho = +0.248$**, $p = 4.47 \times 10^{-3}$).
+  * **ONSC Solid Ambient Pure (`n = 139` paired CS25):** CS25 $\rho = \mathbf{0.667 \pm 0.020}$ vs. `0.601 ± 0.042` (**paired $\Delta\rho = +0.080$**, $p = 1.70 \times 10^{-4}$).
+  * **Novartis OOD (`n = 294`, 3-way SM1 vs. Chemprop vs. SM3):** SM3 $\rho = \mathbf{0.497 \pm 0.004}$ ($\tau_b = \mathbf{0.416 \pm 0.005}$) vs. Chemprop `0.481 ± 0.065` (**paired $\Delta\rho = +0.016$**, $p = 4.01 \times 10^{-3}$, `16×` lower cross-seed std) vs. SM1 xTB `0.460 ± 0.005`.
+* **Temperature-slope & enthalpy physics:** SM3 cuts within-solvent $\Delta T$ MAE and $\Delta H_\text{sol}$ MAE roughly in half (`0.122` vs. `0.254` and `10.0` vs. `21.5` kJ/mol on BigSolDB TEST; `0.278` vs. `0.494` and `17.0` vs. `27.6` kJ/mol on Pooled External Pure). Chemprop achieves lower absolute $\log S$ MAE on extreme-high-$T$ `SolProp CombiSolu-Exp-HighT` (`1.202` vs. `1.660`), while SM3 remains stronger on local slope physics there (`ΔT MAE 0.541` vs. `0.897`).
+* **Binary mixtures & efficiency:** `MixtureSolDB BinaryMixtures` is `n/a` for standard 2-component Chemprop v2 (SM3 zero-shot $\rho = 0.788$, CS25 $\rho = 0.797$). SM3 is **`3.2×` smaller in parameters** (`198,726` vs. `637,801`), **`~19×` smaller on disk** (`388.2 KiB` vs. `7.33 MB`), and trains **`~25–77×` faster** (`31.2 s` vs. `2,419.7 s` on Apple M5 CPU).
+
+
 
 
