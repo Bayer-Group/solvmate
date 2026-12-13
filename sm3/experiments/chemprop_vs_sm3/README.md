@@ -119,6 +119,7 @@ Across **every single populated core drug-like bin (`0.2–0.8`)**, Solvmate 3.0
 All artifacts created by the runner live under `sm3/experiments/chemprop_vs_sm3/`:
 - Runner script: [`run_chemprop_vs_sm3.py`](./run_chemprop_vs_sm3.py)
 - Aggregated JSON: [`results/summary.json`](./results/summary.json)
+- Publication-ready LaTeX table: [`results/chemprop_vs_sm3_table.tex`](./results/chemprop_vs_sm3_table.tex) (regenerable anytime with `--tex-only`)
 - Per-solute public-domain table: [`results/chemprop_vs_sm3_public_domain_per_solute.tsv`](./results/chemprop_vs_sm3_public_domain_per_solute.tsv)
 - Ignored scratch/cache directory: `.cache/` (Python env, exported splits, checkpoints, `MPLCONFIGDIR`)
 
