@@ -44,6 +44,9 @@ RUSTFLAGS="-C target-cpu=native" cargo run --offline --release -p solvmate-cli -
   --temp-head apelblat \
   --seeds 42,43,44 \
   --csv experiments/ablation_framing_results.csv
+
+# Solvent-only `prior` control (zero-dependency Python stdlib, exact same 3 splits):
+python3 experiments/eval_solvent_prior.py
 ```
 
 *(Note: generated `.csv` outputs are gitignored by default; omit `--csv` to print only the summary table.)*
@@ -52,6 +55,7 @@ RUSTFLAGS="-C target-cpu=native" cargo run --offline --release -p solvmate-cli -
 
 | Framing | All-Cond Spearman $\rho$ | Cross-Solvent $\rho$ *(~25°C)* | Cross-Solvent Kendall $\tau_b$ | Abs $\log S$ MAE |
 | :--- | :---: | :---: | :---: | :---: |
+| **Solvent `prior`** *(train mean per solvent)* | `0.367 ± 0.027` | `0.416 ± 0.034` | `0.349 ± 0.027` | `0.885 ± 0.035` |
 | **Pure Absolute** (`abs=1.0, pair=0.0`) | `0.726 ± 0.008` | `0.592 ± 0.016` | `0.500 ± 0.011` | `0.701 ± 0.027` |
 | **Pure Relative** (`abs=0.0, pair=1.0`) | **`0.814 ± 0.015`** | `0.695 ± 0.017` | `0.606 ± 0.015` | *n/a* |
 | **Joint Multi-Task** (`abs=0.4, pair=1.0`) | `0.813 ± 0.013` | **`0.705 ± 0.014`** | **`0.614 ± 0.010`** | **`0.655 ± 0.007`** |
