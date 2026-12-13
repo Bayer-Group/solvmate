@@ -6,9 +6,10 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 
 use solvmate_chem::{
-    BondOrder, BondStereo, DEFAULT_TEMP_K, EDGE_FEAT_DIM, Element, Hybridization, NODE_FEAT_DIM,
-    SOLVENT_CATALOG, featurize_molecule, parse_molfile_v2000, parse_smiles, parse_solvent_entry,
-    to_canonical_smiles, to_molfile_v2000,
+    BondOrder, BondStereo, DEFAULT_TEMP_K, EDGE_FEAT_DIM, Element, FP_NUM_BITS, Fingerprint,
+    Hybridization, NODE_FEAT_DIM, SOLVENT_CATALOG, ecfp4_fingerprint, featurize_molecule,
+    morgan_fingerprint, parse_molfile_v2000, parse_smiles, parse_solvent_entry,
+    tanimoto_similarity, to_canonical_smiles, to_molfile_v2000,
 };
 
 /// Splits the first `max_cols` fields of an RFC 4180 CSV line (handling quoted commas).
@@ -514,4 +515,64 @@ fn sprint2_solvent_catalog_and_mixture_parser_fixes() {
 
     let colon_smi = parse_solvent_entry("c1:c:c:c:c:c:1").expect("colon aromatic smiles");
     assert_eq!(colon_smi.components.len(), 1);
+}
+
+#[test]
+fn ecfp4_invariance_and_tanimoto_properties() {
+    // 1. Permutation & Kekule/aromatic invariance: equivalent SMILES must produce identical bitsets.
+    let equivalent_pairs = [
+        ("c1ccccc1", "C1=CC=CC=C1"),
+        ("CCO", "OCC"),
+        ("CC(=O)Oc1ccccc1C(=O)O", "O=C(O)c1ccccc1OC(=O)C"),
+        ("Cn1cnc2c1c(=O)n(C)c(=O)n2C", "CN1C=NC2=C1C(=O)N(C)C(=O)N2C"),
+        ("CC(=O)Nc1ccc(O)cc1", "Oc1ccc(NC(C)=O)cc1"),
+        ("c1cc2ccc3cccc4ccc(c1)c2c34", "c1cc2ccc3cccc4ccc(c1)c2c43"),
+    ];
+    for (a, b) in equivalent_pairs {
+        let ma = parse_smiles(a).expect("parse a");
+        let mb = parse_smiles(b).expect("parse b");
+        assert_eq!(
+            to_canonical_smiles(&ma),
+            to_canonical_smiles(&mb),
+            "canonical SMILES mismatch for equivalent SMILES {a} vs {b}"
+        );
+        let fa = ecfp4_fingerprint(&ma);
+        let fb = ecfp4_fingerprint(&mb);
+        assert_eq!(fa, fb, "ECFP4 mismatch for equivalent SMILES {a} vs {b}");
+        assert!((tanimoto_similarity(&fa, &fb) - 1.0).abs() < 1e-12);
+        assert!(fa.popcount() > 0 && (fa.popcount() as usize) <= FP_NUM_BITS);
+    }
+
+    // 2. Empty fingerprint edge case matches RDKit convention (0.0).
+    let empty = Fingerprint::empty();
+    assert_eq!(empty.popcount(), 0);
+    assert!((tanimoto_similarity(&empty, &empty) - 0.0).abs() < 1e-12);
+
+    // 3. Symmetry & chemical similarity ordering.
+    let aspirin = ecfp4_fingerprint(&parse_smiles("CC(=O)Oc1ccccc1C(=O)O").expect("aspirin"));
+    let salicylic = ecfp4_fingerprint(&parse_smiles("O=C(O)c1ccccc1O").expect("salicylic"));
+    let ibuprofen = ecfp4_fingerprint(&parse_smiles("CC(C)Cc1ccc(cc1)C(C)C(=O)O").expect("ibuprofen"));
+    let heptane = ecfp4_fingerprint(&parse_smiles("CCCCCCC").expect("heptane"));
+
+    let sim_asp_sal = tanimoto_similarity(&aspirin, &salicylic);
+    let sim_sal_asp = tanimoto_similarity(&salicylic, &aspirin);
+    let sim_asp_hep = tanimoto_similarity(&aspirin, &heptane);
+    let sim_asp_ibu = tanimoto_similarity(&aspirin, &ibuprofen);
+
+    assert!((sim_asp_sal - sim_sal_asp).abs() < 1e-12, "symmetry violated");
+    assert!(
+        sim_asp_sal > sim_asp_ibu && sim_asp_ibu > sim_asp_hep,
+        "expected sim(aspirin, salicylic)={sim_asp_sal:.3} > sim(aspirin, ibuprofen)={sim_asp_ibu:.3} > sim(aspirin, heptane)={sim_asp_hep:.3}"
+    );
+    assert!(
+        (0.0..=1.0).contains(&sim_asp_sal) && (0.0..=1.0).contains(&sim_asp_hep),
+        "tanimoto out of [0, 1]"
+    );
+
+    // 4. Radius monotonicity: ECFP4 (r=2) sets at least as many bits as ECFP2 (r=1) and ECFP0 (r=0).
+    let caf = parse_smiles("Cn1cnc2c1c(=O)n(C)c(=O)n2C").expect("caffeine");
+    let fp0 = morgan_fingerprint(&caf, 0);
+    let fp1 = morgan_fingerprint(&caf, 1);
+    let fp2 = ecfp4_fingerprint(&caf);
+    assert!(fp0.popcount() < fp1.popcount() && fp1.popcount() < fp2.popcount());
 }

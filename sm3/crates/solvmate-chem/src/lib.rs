@@ -8,11 +8,13 @@
 //! - [`smiles`]: `OpenSMILES` parser and deterministic canonical SMILES writer
 //! - [`perceive`]: Rings, Hückel aromaticity, implicit Hs, conjugation, hybridization, E/Z stereo, H-bond donors/acceptors
 //! - [`featurize`]: OOV-safe GNN molecular graph featurizer (`MolGraph`)
+//! - [`fingerprint`]: Morgan / ECFP4 circular molecular fingerprints and Tanimoto similarity
 //! - [`solvent`]: Embedded solvent dictionary, mixture ratio normalization, and Kelvin temperature parser
 //! - [`molfile`]: MDL Molfile V2000 parser and writer
 
 pub mod element;
 pub mod featurize;
+pub mod fingerprint;
 pub mod mol;
 pub mod molfile;
 pub mod perceive;
@@ -21,6 +23,9 @@ pub mod solvent;
 
 pub use element::Element;
 pub use featurize::{EDGE_FEAT_DIM, MolGraph, NODE_FEAT_DIM, featurize_molecule};
+pub use fingerprint::{
+    FP_NUM_BITS, FP_WORDS, Fingerprint, ecfp4_fingerprint, morgan_fingerprint, tanimoto_similarity,
+};
 pub use mol::{Atom, Bond, BondOrder, BondStereo, Chirality, Hybridization, Molecule};
 pub use molfile::{MolfileError, parse_molfile_v2000, to_molfile_v2000};
 pub use perceive::{kekulize, perceive};

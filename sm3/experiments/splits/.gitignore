@@ -1,0 +1,6 @@
+# Full per-split copies of BigSolDB rows (~25 MB per seed) are regenerated on demand:
+#   solvmate export-splits --data public_domain_data/BigSolDBv2.2.csv --out experiments/splits
+# Only the compact assignment files (rows.csv, solutes.csv) are committed.
+seed*/train.csv
+seed*/valid.csv
+seed*/test.csv

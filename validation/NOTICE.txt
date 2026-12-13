@@ -1,0 +1,103 @@
+THIRD-PARTY VALIDATION DATASET NOTICES AND ATTRIBUTION
+
+This directory contains third-party open-access scientific datasets redistributed
+under their respective Creative Commons licenses, independently of the MIT
+license covering the Solvmate source code.
+
+================================================================================
+1. SOLPROP v1.2 (EXPERIMENTAL ORGANIC SOLID SOLUBILITY SUBSET) — CC-BY-4.0
+================================================================================
+
+  Title:       SolProp Dataset for: Predicting Solubility Limits of Organic
+               Solutes for a Wide Range of Solvents and Temperatures (v1.2)
+  Creators:    Florence Vermeire (ORCID: 0000-0002-5607-8152),
+               Yunsie Chung (ORCID: 0000-0002-3097-010X),
+               William Green (ORCID: 0000-0003-2603-9694)
+  Published:   2022-07-01 (Zenodo)
+  Source URL:  https://zenodo.org/records/5970538
+  Paper DOI:   https://doi.org/10.1021/jacs.2c01768
+  Preprint:    https://doi.org/10.26434/chemrxiv-2022-92hl1
+  Files:       SolProp_v1.2_exp.zip (MD5: dad8ee4d04ce231cb0091ce512f7524b)
+                 containing verbatim unmodified extracts from SolProp_v1.2.zip
+                 (upstream MD5: 677d6f107df6fbd0e6d3963e32f06bdb):
+                 - SolProp_v1.2/ReadMe.txt
+                   (MD5: 4192c4cf2a1e149a74f42b43364bd68c)
+                 - SolProp_v1.2/Data/CombiSolu-Exp.csv
+                   (MD5: b249b75582a9ca5e7a374648b81993be)
+                 - SolProp_v1.2/Data/CombiSolu-Exp-HighT.csv
+                   (MD5: b2217931719630ded84abc781c03c37b)
+               5970538.json (verbatim Zenodo API metadata)
+  Modified:    Yes (subset repackaging only: QM-generated files, non-solid
+               solubility tables, PyTorch model weights, and model prediction
+               files from SolProp_v1.2.zip were omitted to reduce archive size;
+               all retained files are unmodified verbatim copies).
+  License:     Creative Commons Attribution 4.0 International (CC-BY-4.0)
+               Summary:    https://creativecommons.org/licenses/by/4.0/
+               Legal Code: https://creativecommons.org/licenses/by/4.0/legalcode
+
+================================================================================
+2. MIXTURESOLDB — CC-BY-4.0
+================================================================================
+
+  Title:       MixtureSolDB, dataset of solubility values for organic compounds
+               in binary mixtures of solvents at various temperatures
+  Creators:    Dmitry Malikov (ORCID: 0009-0000-6966-4137),
+               Lev Krasnov (ORCID: 0000-0003-3563-3839),
+               Marina Kiseleva (ORCID: 0000-0002-4522-0352),
+               Elizaveta Meshcheriakova (ORCID: 0009-0005-1520-2216),
+               Fedor Kuznetsov (ORCID: 0009-0008-1024-6983),
+               Vladimir Elistratov (ORCID: 0009-0007-9070-5387),
+               Matvei Vasiyarov (ORCID: 0009-0007-6215-416X),
+               Sergei Tatarin (ORCID: 0000-0002-1503-8189),
+               Stanislav Bezzubov (ORCID: 0000-0002-2017-517X)
+  Published:   2026-02-16 (Zenodo; updated 2026-05-30)
+  Source URL:  https://zenodo.org/records/18660057
+  Dataset DOI: https://doi.org/10.5281/zenodo.18660057
+  Concept DOI: https://doi.org/10.5281/zenodo.17846306
+  Paper DOI:   https://doi.org/10.1038/s41597-026-07047-z
+  Files:       MixtureSolDB.csv.zip (MD5: 107f9824cbef93998f41cb8959569204)
+                 containing verbatim unmodified MixtureSolDB.csv
+                 (MD5: 597e31685fe36c78d568f3d37b6e1336, matching 18660057.json)
+               18660057.json (verbatim Zenodo API metadata)
+  Modified:    Lossless ZIP compression applied to MixtureSolDB.csv for storage;
+               CSV contents are unmodified verbatim. Auxiliary legend/boiling-
+               point files from the Zenodo record are not bundled.
+  License:     Creative Commons Attribution 4.0 International (CC-BY-4.0)
+               Summary:    https://creativecommons.org/licenses/by/4.0/
+               Legal Code: https://creativecommons.org/licenses/by/4.0/legalcode
+
+================================================================================
+3. OPEN NOTEBOOK SCIENCE CHALLENGE (ONSC) SOLUBILITY DATASET — CC-BY-4.0 / CC0
+================================================================================
+
+  Title:       Open Notebook Science Challenge Solubility Dataset
+  Creators:    Jean-Claude Bradley, Rajarshi Guha, Bill Hooker, Steven J. Koch,
+               Andrew Lang, Cameron Neylon, Antony J. Williams
+  Published:   August 2015 (Figshare v1)
+  Source URL:  https://figshare.com/articles/dataset/Open_Notebook_Science_Challenge_Solubility_Dataset/1514952
+  Dataset DOI: https://doi.org/10.6084/m9.figshare.1514952.v1
+  Files:       20150430SolubilitiesSum.xlsx
+                 (MD5: e884039a5ea27a1d9708bea0c207bb41)
+               1514952.bib
+  Modified:    No (unmodified verbatim redistribution)
+  License:     Creative Commons Attribution 4.0 International (CC-BY-4.0) per
+               Figshare metadata; additionally dedicated to the public domain
+               under CC0 1.0 Universal by the project originators.
+               CC-BY-4.0: https://creativecommons.org/licenses/by/4.0/legalcode
+               CC0-1.0:   https://creativecommons.org/publicdomain/zero/1.0/legalcode
+
+================================================================================
+DISCLAIMER OF WARRANTIES & NO ADDITIONAL RESTRICTIONS (CC-BY-4.0 SECTION 5)
+================================================================================
+
+Unless otherwise separately undertaken by the respective Licensors, to the
+extent possible, the Licensors offer the Licensed Material as-is and
+as-available, and make no representations or warranties of any kind concerning
+the Licensed Material, whether express, implied, statutory, or other. This
+includes, without limitation, warranties of title, merchantability, fitness for
+a particular purpose, non-infringement, absence of latent or other defects,
+accuracy, or the presence or absence of errors, whether or not known or
+discoverable.
+
+No additional legal terms or technological measures are applied to these files
+beyond the terms of their respective Creative Commons licenses.

@@ -11,6 +11,7 @@ pub mod autograd;
 pub mod blas;
 pub mod checkpoint;
 pub mod dataset;
+pub mod external;
 pub mod gnn;
 pub mod model;
 pub mod optim;
@@ -26,7 +27,12 @@ pub use checkpoint::{
 };
 pub use dataset::{
     EvalMetrics, Observation, SolubilityDataset, SoluteSplit, evaluate_model, kendall_tau_b,
-    parent_connectivity_key, spearman_rho,
+    parent_connectivity_key, parent_molecule, spearman_rho,
+};
+pub use external::{
+    ExternalDataset, ExternalEvalReport, ExternalObs, ExternalSolute, ExternalSoluteResult,
+    NUM_SIM_BINS, SimAggregation, SimilarityBinReport, SimilarityStats, TrainExclusionIndex,
+    aggregate_by_bins, aggregate_solute_metrics, evaluate_external, similarity_bin_index,
 };
 pub use gnn::{BatchedGraph, GatedAttentionReadout, GineLayer, LayerNorm, Linear, MolEncoder};
 pub use model::{

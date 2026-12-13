@@ -1,0 +1,426 @@
+{
+  "access": {
+    "embargo": {
+      "active": false,
+      "reason": null
+    },
+    "files": "public",
+    "record": "public",
+    "status": "open"
+  },
+  "created": "2026-02-16T13:11:27.993133+00:00",
+  "custom_fields": {},
+  "deletion_status": {
+    "is_deleted": false,
+    "status": "P"
+  },
+  "files": {
+    "count": 3,
+    "enabled": true,
+    "entries": {
+      "MixtureSolDB.csv": {
+        "access": {
+          "hidden": false
+        },
+        "checksum": "md5:597e31685fe36c78d568f3d37b6e1336",
+        "ext": "csv",
+        "id": "02dea039-5d7f-4387-843d-ac8db2e9de9e",
+        "key": "MixtureSolDB.csv",
+        "links": {
+          "content": "https://zenodo.org/api/records/18660057/files/MixtureSolDB.csv/content",
+          "self": "https://zenodo.org/api/records/18660057/files/MixtureSolDB.csv"
+        },
+        "metadata": {},
+        "mimetype": "text/csv",
+        "size": 41107737,
+        "storage_class": "L"
+      },
+      "solvent_abbreviation_legend.csv": {
+        "access": {
+          "hidden": false
+        },
+        "checksum": "md5:afc090e75d79fd87e8ddb3648568b187",
+        "ext": "csv",
+        "id": "3d543ef0-8f91-4b54-83d7-0c0614edb332",
+        "key": "solvent_abbreviation_legend.csv",
+        "links": {
+          "content": "https://zenodo.org/api/records/18660057/files/solvent_abbreviation_legend.csv/content",
+          "self": "https://zenodo.org/api/records/18660057/files/solvent_abbreviation_legend.csv"
+        },
+        "metadata": {},
+        "mimetype": "text/csv",
+        "size": 459,
+        "storage_class": "L"
+      },
+      "solvent_boiling_point.csv": {
+        "access": {
+          "hidden": false
+        },
+        "checksum": "md5:057d5246d0b004f23e6f6d60b438aee1",
+        "ext": "csv",
+        "id": "e87753d1-eaad-4bc4-b176-4687baae644b",
+        "key": "solvent_boiling_point.csv",
+        "links": {
+          "content": "https://zenodo.org/api/records/18660057/files/solvent_boiling_point.csv/content",
+          "self": "https://zenodo.org/api/records/18660057/files/solvent_boiling_point.csv"
+        },
+        "metadata": {},
+        "mimetype": "text/csv",
+        "size": 14209,
+        "storage_class": "L"
+      }
+    },
+    "order": [],
+    "total_bytes": 41122405
+  },
+  "id": "18660057",
+  "is_draft": false,
+  "is_published": true,
+  "links": {
+    "access": "https://zenodo.org/api/records/18660057/access",
+    "access_grants": "https://zenodo.org/api/records/18660057/access/grants",
+    "access_links": "https://zenodo.org/api/records/18660057/access/links",
+    "access_request": "https://zenodo.org/api/records/18660057/access/request",
+    "access_users": "https://zenodo.org/api/records/18660057/access/users",
+    "communities": "https://zenodo.org/api/records/18660057/communities",
+    "communities-suggestions": "https://zenodo.org/api/records/18660057/communities-suggestions",
+    "doi": "https://doi.org/10.5281/zenodo.18660057",
+    "draft": "https://zenodo.org/api/records/18660057/draft",
+    "file_modification": "https://zenodo.org/api/records/18660057/file-modification",
+    "files": "https://zenodo.org/api/records/18660057/files",
+    "latest": "https://zenodo.org/api/records/18660057/versions/latest",
+    "latest_html": "https://zenodo.org/records/18660057/latest",
+    "media_files": "https://zenodo.org/api/records/18660057/media-files",
+    "parent": "https://zenodo.org/api/records/17846306",
+    "parent_doi": "https://doi.org/10.5281/zenodo.17846306",
+    "parent_doi_html": "https://zenodo.org/doi/10.5281/zenodo.17846306",
+    "parent_html": "https://zenodo.org/records/17846306",
+    "preview_html": "https://zenodo.org/records/18660057?preview=1",
+    "quota_increase": "https://zenodo.org/api/records/18660057/quota-increase",
+    "request_deletion": "https://zenodo.org/api/records/18660057/request-deletion",
+    "requests": "https://zenodo.org/api/records/18660057/requests",
+    "reserve_doi": "https://zenodo.org/api/records/18660057/draft/pids/doi",
+    "self": "https://zenodo.org/api/records/18660057",
+    "self_doi": "https://doi.org/10.5281/zenodo.18660057",
+    "self_doi_html": "https://zenodo.org/doi/10.5281/zenodo.18660057",
+    "self_html": "https://zenodo.org/records/18660057",
+    "self_iiif_manifest": "https://zenodo.org/api/iiif/record:18660057/manifest",
+    "self_iiif_sequence": "https://zenodo.org/api/iiif/record:18660057/sequence/default",
+    "versions": "https://zenodo.org/api/records/18660057/versions"
+  },
+  "media_files": {
+    "count": 0,
+    "enabled": false,
+    "entries": {},
+    "order": [],
+    "total_bytes": 0
+  },
+  "metadata": {
+    "creators": [
+      {
+        "affiliations": [
+          {
+            "name": "N.S. Kurnakov Institute of General and Inorganic Chemistry, Moscow, 119991, Russia"
+          },
+          {
+            "name": "Department of Chemistry, Lomonosov Moscow State University, 119991 Moscow, 1 Leninskiye Gory, Russia"
+          }
+        ],
+        "person_or_org": {
+          "family_name": "Malikov",
+          "given_name": "Dmitry",
+          "identifiers": [
+            {
+              "identifier": "0009-0000-6966-4137",
+              "scheme": "orcid"
+            }
+          ],
+          "name": "Malikov, Dmitry",
+          "type": "personal"
+        }
+      },
+      {
+        "affiliations": [
+          {
+            "name": "N.S. Kurnakov Institute of General and Inorganic Chemistry, Moscow, 119991, Russia"
+          }
+        ],
+        "person_or_org": {
+          "family_name": "Krasnov",
+          "given_name": "Lev",
+          "identifiers": [
+            {
+              "identifier": "0000-0003-3563-3839",
+              "scheme": "orcid"
+            }
+          ],
+          "name": "Krasnov, Lev",
+          "type": "personal"
+        }
+      },
+      {
+        "affiliations": [
+          {
+            "name": "N.S. Kurnakov Institute of General and Inorganic Chemistry, Moscow, 119991, Russia"
+          }
+        ],
+        "person_or_org": {
+          "family_name": "Kiseleva",
+          "given_name": "Marina",
+          "identifiers": [
+            {
+              "identifier": "0000-0002-4522-0352",
+              "scheme": "orcid"
+            }
+          ],
+          "name": "Kiseleva, Marina",
+          "type": "personal"
+        }
+      },
+      {
+        "affiliations": [
+          {
+            "name": "N.S. Kurnakov Institute of General and Inorganic Chemistry, Moscow, 119991, Russia"
+          },
+          {
+            "name": "Department of Chemistry, Lomonosov Moscow State University, 119991 Moscow, 1 Leninskiye Gory, Russia"
+          }
+        ],
+        "person_or_org": {
+          "family_name": "Meshcheriakova",
+          "given_name": "Elizaveta",
+          "identifiers": [
+            {
+              "identifier": "0009-0005-1520-2216",
+              "scheme": "orcid"
+            }
+          ],
+          "name": "Meshcheriakova, Elizaveta",
+          "type": "personal"
+        }
+      },
+      {
+        "affiliations": [
+          {
+            "name": "N.S. Kurnakov Institute of General and Inorganic Chemistry, Moscow, 119991, Russia"
+          },
+          {
+            "name": "Department of Chemistry, Lomonosov Moscow State University, 119991 Moscow, 1 Leninskiye Gory, Russia"
+          }
+        ],
+        "person_or_org": {
+          "family_name": "Kuznetsov",
+          "given_name": "Fedor",
+          "identifiers": [
+            {
+              "identifier": "0009-0008-1024-6983",
+              "scheme": "orcid"
+            }
+          ],
+          "name": "Kuznetsov, Fedor",
+          "type": "personal"
+        }
+      },
+      {
+        "affiliations": [
+          {
+            "name": "N.S. Kurnakov Institute of General and Inorganic Chemistry, Moscow, 119991, Russia"
+          },
+          {
+            "name": "Department of Chemistry, Lomonosov Moscow State University, 119991 Moscow, 1 Leninskiye Gory, Russia"
+          }
+        ],
+        "person_or_org": {
+          "family_name": "Elistratov",
+          "given_name": "Vladimir",
+          "identifiers": [
+            {
+              "identifier": "0009-0007-9070-5387",
+              "scheme": "orcid"
+            }
+          ],
+          "name": "Elistratov, Vladimir",
+          "type": "personal"
+        }
+      },
+      {
+        "affiliations": [
+          {
+            "name": "N.S. Kurnakov Institute of General and Inorganic Chemistry, Moscow, 119991, Russia"
+          },
+          {
+            "name": "Department of Chemistry, Lomonosov Moscow State University, 119991 Moscow, 1 Leninskiye Gory, Russia"
+          }
+        ],
+        "person_or_org": {
+          "family_name": "Vasiyarov",
+          "given_name": "Matvei",
+          "identifiers": [
+            {
+              "identifier": "0009-0007-6215-416X",
+              "scheme": "orcid"
+            }
+          ],
+          "name": "Vasiyarov, Matvei",
+          "type": "personal"
+        }
+      },
+      {
+        "affiliations": [
+          {
+            "name": "N.S. Kurnakov Institute of General and Inorganic Chemistry, Moscow, 119991, Russia"
+          }
+        ],
+        "person_or_org": {
+          "family_name": "Tatarin",
+          "given_name": "Sergei",
+          "identifiers": [
+            {
+              "identifier": "0000-0002-1503-8189",
+              "scheme": "orcid"
+            }
+          ],
+          "name": "Tatarin, Sergei",
+          "type": "personal"
+        }
+      },
+      {
+        "affiliations": [
+          {
+            "name": "N.S. Kurnakov Institute of General and Inorganic Chemistry, Moscow, 119991, Russia"
+          }
+        ],
+        "person_or_org": {
+          "family_name": "Bezzubov",
+          "given_name": "Stanislav",
+          "identifiers": [
+            {
+              "identifier": "0000-0002-2017-517X",
+              "scheme": "orcid"
+            }
+          ],
+          "name": "Bezzubov, Stanislav",
+          "type": "personal"
+        }
+      }
+    ],
+    "description": "<div>\n<div>MixtureSolDB contains <strong>175166</strong>&nbsp;experimental solubility values within a temperature range from <strong>252 to 383 K</strong> for <strong>810</strong>&nbsp;organic compounds as well as <strong>3001</strong>&nbsp;unique solute-binary solvent systems as well as <strong>750</strong> unique binary solvent mixtures extracted from&nbsp;<strong>1115</strong>&nbsp;peer-reviewed articles.</div>\n<h1><strong>If you use this dataset, please cite our paper</strong>: <a href=\"https://doi.org/10.1038/s41597-026-07047-z\">https://doi.org/10.1038/s41597-026-07047-z</a></h1>\n<h2>If you need a dataset for mono-solvents, BigSolDB 2.0 is available here: <a href=\"https://doi.org/10.5281/zenodo.15094978\">https://doi.org/10.5281/zenodo.15094978</a></h2>\n<div>\n<p>The 20 columns of this dataset are explained as follows:</p>\n<ol>\n<li>RecordID &mdash; stable unique identifier for each dataset row</li>\n<li>SMILES_Solute &mdash; SMILES representation of the solute molecule</li>\n<li>Temperature_K &mdash; temperature for the reported solubility value, K</li>\n<li>Solubility(mole_fraction) &mdash; the reported solubility value expressed as mole fraction of solute</li>\n<li>LogS(mole_fraction) &mdash; decimal logarithm of the solubility expressed as mole fraction of solute</li>\n<li>Solubility(g/100g) &mdash; the recalculated solubility value expressed as grams of solute per 100 g of solvent</li>\n<li>LogS(g/100g) &mdash; decimal logarithm of the solubility expressed as grams of solute per 100 g of solvent</li>\n<li>Solvent1 &mdash; name of the first solvent component in the solvent mixture</li>\n<li>Solvent2 &mdash; name of the second solvent component in the solvent mixture</li>\n<li>SMILES_Solvent1 &mdash; SMILES representation of the first solvent component</li>\n<li>SMILES_Solvent2 &mdash; SMILES representation of the second solvent component</li>\n<li>Fraction_Solvent1 &mdash; initial fraction of the first solvent component in the solvent mixture (before solute addition), expressed according to Fraction_Type</li>\n<li>Fraction_Solvent2 &mdash; initial fraction of the second solvent component in the solvent mixture (before solute addition), expressed according to Fraction_Type</li>\n<li>Fraction_Type &mdash; fraction type for Fraction_Solvent1 and Fraction_Solvent2 ('mole' for mole fraction, 'mass' for mass fraction)</li>\n<li>Compound_Name &mdash; solute name</li>\n<li>CAS &mdash; solute CAS number</li>\n<li>PubChem_CID &mdash; solute PubChem_CID</li>\n<li>FDA_Approved &mdash; indicates whether the solute is approved by the U.S. Food and Drug Administration (FDA)</li>\n<li>Source &mdash; DOI of a data source for given values</li>\n<li>IsPureSolventEndpoint &mdash; flag indicating whether the solvent mixture corresponds to a pure-solvent endpoint (Fraction_Solvent1 = 0 or 1)</li>\n</ol>\n</div>\n<div>\n<h2>Online visualization and search across the dataset are available here: <a href=\"https://mixturesoldb.streamlit.app/\">https://mixturesoldb.streamlit.app/</a></h2>\n</div>\n</div>",
+    "funding": [
+      {
+        "award": {
+          "number": "1021071612866-5-1.4.7",
+          "title": {
+            "en": "Program for Fundamental Research of the N.S. Kurnakov Institute of General and Inorganic Chemistry of the Russian Academy of Sciences"
+          }
+        },
+        "funder": {
+          "id": "01hy2c330",
+          "name": "NS Kurnakova Institute of General and Inorganic Chemistry"
+        }
+      }
+    ],
+    "publication_date": "2026-02-16",
+    "publisher": "Zenodo",
+    "resource_type": {
+      "id": "dataset",
+      "title": {
+        "de": "Datensatz",
+        "en": "Dataset"
+      }
+    },
+    "rights": [
+      {
+        "description": {
+          "en": "The Creative Commons Attribution license allows re-distribution and re-use of a licensed work on the condition that the creator is appropriately credited."
+        },
+        "icon": "cc-by-icon",
+        "id": "cc-by-4.0",
+        "props": {
+          "scheme": "spdx",
+          "url": "https://creativecommons.org/licenses/by/4.0/legalcode"
+        },
+        "title": {
+          "en": "Creative Commons Attribution 4.0 International"
+        }
+      }
+    ],
+    "subjects": [
+      {
+        "id": "mesh:D012995",
+        "scheme": "MeSH",
+        "subject": "Solubility"
+      },
+      {
+        "subject": "QSAR"
+      },
+      {
+        "id": "mesh:D000080911",
+        "scheme": "MeSH",
+        "subject": "Cheminformatics"
+      },
+      {
+        "id": "mesh:D000069550",
+        "scheme": "MeSH",
+        "subject": "Machine Learning"
+      }
+    ],
+    "title": "MixtureSolDB, dataset of solubility values for organic compounds in binary mixtures of solvents at various temperatures"
+  },
+  "parent": {
+    "access": {
+      "owned_by": {
+        "user": "159737"
+      },
+      "settings": {
+        "accept_conditions_text": null,
+        "allow_guest_requests": false,
+        "allow_user_requests": false,
+        "secret_link_expiration": 0
+      }
+    },
+    "communities": {},
+    "id": "17846306",
+    "pids": {
+      "doi": {
+        "client": "datacite",
+        "identifier": "10.5281/zenodo.17846306",
+        "provider": "datacite"
+      }
+    }
+  },
+  "pids": {
+    "doi": {
+      "client": "datacite",
+      "identifier": "10.5281/zenodo.18660057",
+      "provider": "datacite"
+    },
+    "oai": {
+      "identifier": "oai:zenodo.org:18660057",
+      "provider": "oai"
+    }
+  },
+  "revision_id": 8,
+  "stats": {
+    "all_versions": {
+      "data_volume": 57197934299.0,
+      "downloads": 2015,
+      "unique_downloads": 1693,
+      "unique_views": 2198,
+      "views": 2363
+    },
+    "this_version": {
+      "data_volume": 34904767355.0,
+      "downloads": 1437,
+      "unique_downloads": 1238,
+      "unique_views": 1315,
+      "views": 1408
+    }
+  },
+  "status": "published",
+  "swh": {},
+  "updated": "2026-05-30T21:52:50.585966+00:00",
+  "versions": {
+    "index": 3,
+    "is_latest": true
+  }
+}

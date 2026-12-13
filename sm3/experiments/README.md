@@ -10,6 +10,7 @@ All experiments use the verbatim public dataset stored in [`../public_domain_dat
 * **Source:** Zenodo record `22648301` (<https://doi.org/10.5281/zenodo.22648301>), License: **CC-BY-4.0**
 * **Valid `LogS(mol/L)` subset used below:** `122,249` experimental observations across `1,624` unique organic solutes (canonical SMILES with preserved tetrahedral & E/Z stereochemistry) and `72` unique solvents (`3,503` rows without `LogS(mol/L)` or polymeric `"-"` SMILES skipped).
 * **Splitting protocol:** Deterministic **parent-grouped solute-disjoint** `80% / 10% / 10%` train / validation / test split (`1,299` / `162` / `163` solutes) via `SplitMix64` (`seed` controls both split and initialization). Solutes sharing the same stereo-stripped largest-fragment parent connectivity (hydrates, salts, enantiomers, diastereomers, racemates) or the same `PubChem_CID` (tautomers) are kept strictly together in one split to eliminate cross-split data leakage.
+* **Split files:** The exact assignments for seeds `42`, `43` and `44` are in [`splits/`](splits/README.md) (`rows.csv` per BigSolDB row, `solutes.csv` per solute), written by `solvmate export-splits`. Because the seed controls both the split and the initialization, each seed of the ablations below uses its own split.
 
 ---
 
@@ -154,4 +155,66 @@ All three architectures are scored on their actual **inference T-curve predictio
 * Evaluating the baseline `MLP` fairly via its joint pairwise+abs T-curve solver raises its apparent $\Delta H_\text{sol}$ correlation to `0.394 ± 0.045`, yet both physics-informed thermodynamic heads still outperform it across every temperature-dependence metric.
 * **van 't Hoff (2-param $A, B$)** wins 6 of 7 metrics: All-Cond $\rho$ (`0.820`), Abs MAE (`0.644`), Within-Solvent $\Delta T$ MAE (`0.115`), $\Delta H_\text{sol}$ MAE (`9.5 kJ/mol`), $\Delta H_\text{sol}$ Pearson $r$ (`0.452`), and Within-Solute $\Delta H_\text{sol}$ $\rho$ (`0.347`, **`+0.084`** over MLP).
 * **Apelblat (3-param $A, B, C$)** also improves every thermodynamic metric over MLP (`ΔH MAE 9.8 kJ/mol`, `Within-Solute ΔH ρ 0.329`) with the lowest cross-seed variance across all metrics while capturing $\Delta C_p$ heat-capacity curvature and enabling **~10–30× faster analytical T-curve inference**.
+
+---
+
+## Experiment 5 — Cross-Dataset External Hold-Out Generalization & ECFP4 Tanimoto Stratification
+
+### Purpose
+Validate the shipped Solvmate 3.0 checkpoint ([`../web/solvmate3.sm3`](../web/solvmate3.sm3), `Apelblat`, `hidden=96`, `layers=3`, trained on the `seed = 42` BigSolDB v2.2 80% split) on **three independent, CC-licensed external datasets** stored in [`../../validation/`](../../validation/README.md) — **SolProp v1.2**, **MixtureSolDB**, and **ONSC** — strictly excluding every solute that appears anywhere in `BigSolDBv2.2.csv`, and analyzing how accuracy varies with **ECFP4 (2048-bit Morgan $r=2$) Tanimoto similarity** to the training set.
+
+### Leak-Free Protocol & Units
+* **Hard solute removal:** Any external solute matching any row of `BigSolDBv2.2.csv` (train, val, or test) by `to_canonical_smiles`, stereo/salt/hydrate-stripped `parent_connectivity_key`, `PubChem_CID`, or `CAS` is strictly excluded before evaluation.
+* **Unit standardization (`LogS(mol/L)`):**
+  * **SolProp (`CombiSolu-Exp`, `CombiSolu-Exp-HighT`):** uses `experimental_logS [mol/L]` directly.
+  * **MixtureSolDB (`PureEndpoints`, `BinaryMixtures`):** converts `Solubility(mole_fraction)` to `LogS(mol/L)` using BigSolDB v2.2's temperature-interpolated pure-solvent molar densities $c_0(T)$ and ideal-volume binary mixing (converting mass fractions to mole fractions first; 97% solvent coverage).
+  * **ONSC (`20150430SolubilitiesSum.xlsx`):** uses `log10(concentration (M))` at ambient `298.15 K`, excluding `DONOTUSE` rows (`91`), reacting solutes (`16`), and liquid solutes at room temperature (`870`).
+* **ECFP4 Tanimoto similarity:** Computed via pure-Rust `solvmate_chem::ecfp4_fingerprint` on the salt/stereo-stripped parent molecule against the `1,255` unique parent molecules in the `seed = 42` BigSolDB v2.2 training split (`max`, `top5_mean`, and `global mean`).
+
+### Reproduction Command
+
+Run from `sm3/`:
+
+```bash
+cargo build --offline --release -p solvmate-cli
+python3 experiments/run_external_validation.py
+```
+
+### Reference Results — Overall Cross-Dataset Generalization (Strictly Unseen Solutes)
+
+| External Benchmark | Unseen Solutes (Excluded) | Obs | All-Cond $\rho$ *(median)* | Cross-Solvent $\rho$ *(~25°C)* | Cross-Solvent $\tau_b$ | Abs $\log S$ MAE | Within-Solvent $\Delta T$ MAE | $\Delta H_\text{sol}$ MAE (kJ/mol) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| *In-domain reference: BigSolDB v2.2 TEST* | `157` *(internal)* | `11,320` | `0.813` | `0.709` | `0.716` *(all)* | `0.686` | `0.124` | `10.1` |
+| **SolProp `CombiSolu-Exp`** *(243–364 K)* | `33` *(82 excl.)* | `794` | **`0.812`** *(0.926)* | `0.680` *(n=15)* | `0.576` | **`0.653`** | `0.206` | `10.1` |
+| **SolProp `CombiSolu-Exp-HighT`** *(273–593 K)* | `34` *(33 excl.)* | `417` | **`0.923`** *(1.000)* | `0.800` *(n=1)* | `0.667` | `1.430` | `0.465` | `30.6` |
+| **MixtureSolDB Pure Endpoints** *(252–383 K)* | `50` *(641 excl.)* | `1,130` | **`0.809`** *(0.986)* | **`0.816`** *(n=21)* | `0.780` | `0.990` | `0.168` | `11.9` |
+| **MixtureSolDB Binary Mixtures** *(zero-shot!)* | `78` *(716 excl.)* | `9,372` | **`0.788`** *(0.911)* | **`0.797`** *(n=77)* | `0.733` | `0.784` | **`0.118`** | **`10.3`** |
+| **ONSC Solid Ambient** *(~25 °C)* | `2,423` *(393 excl.)* | `4,963` | `0.730` *(0.843)* | `0.692` *(n=192)* | `0.615` | `1.021` | — | — |
+| **Pooled All External (Pure Only)** | `2,490` *(892 excl.)* | `7,028` | `0.752` *(0.866)* | `0.679` *(n=174)* | `0.592` | `1.006` | `0.253` | `15.4` |
+| **Pooled All External (Pure + Mixtures)** | `2,518` *(963 excl.)* | `16,675` | **`0.752`** *(0.866)* | **`0.708`** *(n=272)* | `0.634` | `0.878` | `0.157` | `11.1` |
+
+### Reference Results — Performance by Max ECFP4 Tanimoto Similarity Bin (`Pooled All External`)
+
+| Max Tanimoto Bin | Unseen Solutes | Ranked Solutes | CS25 Solutes | Obs | All-Cond $\rho$ | Cross-Solvent $\rho$ *(~25°C)* | Abs $\log S$ MAE | $\Delta T$ MAE | $\Delta H_\text{sol}$ MAE |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `0.0 - 0.1` | `3` | `0` | `0` | `6` | — | — | `1.548` | — | — |
+| `0.1 - 0.2` | `98` | `13` | `5` | `258` | `0.513` | `0.191` | `1.489` | `0.673` | `26.9` |
+| `0.2 - 0.3` | `555` | `56` | `47` | `3,601` | `0.755` | `0.703` | `0.915` | `0.094` | `7.4` |
+| `0.3 - 0.4` | `677` | `82` | `51` | `2,688` | `0.751` | `0.660` | `1.012` | `0.207` | `12.9` |
+| `0.4 - 0.5` | `457` | `65` | `52` | `3,763` | `0.764` | `0.729` | `0.981` | `0.126` | `10.0` |
+| `0.5 - 0.6` | `388` | `62` | `46` | `2,236` | **`0.805`** | **`0.769`** | `0.914` | `0.254` | `12.8` |
+| `0.6 - 0.7` | `225` | `56` | `49` | `3,152` | `0.765` | `0.758` | `0.597` | `0.166` | `12.0` |
+| `0.7 - 0.8` | `85` | `22` | `18` | `789` | `0.763` | `0.732` | **`0.594`** | `0.140` | `15.3` |
+| `0.8 - 0.9` | `15` | `4` | `3` | `157` | `0.358` | `0.308` | `0.606` | `0.325` | `18.7` |
+| `0.9 - 1.0` | `15` | `2` | `1` | `25` | `0.571` | `0.500` | `2.140`\* | `1.724` | `100.4` |
+
+*\*Note on the `0.9 - 1.0` bin (`n = 15`): 13 of 15 entries are long-chain aliphatic homologs (e.g., `C14`–`C18` alcohols/acids/alkanes vs. `C12` lauric acid or `C28` octacosanol in training) where binary ECFP4 saturates to `1.000` despite large chain-length melting-point differences; the remaining high-T entry is Clarithromycin (`max_sim = 0.909` vs. Erythromycin).*
+
+### Max vs. Top-5 Mean vs. Global Mean Tanimoto
+* **Global mean Tanimoto** across 1,255 diverse training solutes collapses almost every molecule into just two narrow bins (`0.0–0.1`: `1,839` solutes, `Abs MAE = 0.892`, `CS ρ = 0.681`; `0.1–0.2`: `679` solutes, `Abs MAE = 0.837`, `CS ρ = 0.775`), giving poor applicability-domain resolution.
+* **Max Tanimoto** (nearest neighbor) and **Top-5 Mean Tanimoto** both cleanly resolve the applicability domain:
+  * Below `max_sim < 0.2` (truly out-of-distribution structures such as NaCl, chlorinated cyclodienes, diamantane, uric/cyanuric acid), performance drops sharply (`All-Cond ρ = 0.513`, `CS ρ = 0.191`, `Abs MAE = 1.489`).
+  * Across the core drug-like range `0.2–0.8`, **solvent ranking stays remarkably stable** (`All-Cond ρ = 0.75–0.81`, `CS ρ = 0.66–0.77`), while **absolute $\log S$ MAE improves steadily by ~40%** (`1.49 → 0.92–1.01 → 0.59 log units` at `0.6–0.8`).
+  * **Top-5 Mean Tanimoto** shows an even cleaner monotonic drop in absolute MAE across populated bins (`1.83 → 1.12 → 0.97 → 1.02 → 0.72 → 0.56` from `0.0–0.1` to `0.5–0.6`) and avoids single-neighbor binary-ECFP4 chain-length saturation artifacts.
+
 
