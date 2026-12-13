@@ -8,20 +8,22 @@ Three-panel, full-width figure (PNG + SVG + PDF) for the manuscript section
   B  absolute log10 S MAE (mol/L) per benchmark
   C  within-solvent Delta-T MAE (temperature-slope error) per benchmark
 
-Inputs are the committed, machine-readable outputs of the two benchmark runners,
-which themselves are computed from the raw datasets (BigSolDB v2.2, SolProp v1.2,
-MixtureSolDB, ONSC, Novartis OOD):
+Inputs (all already in the repository):
 
   chemprop_vs_sm3/results/summary.json  <- run_chemprop_vs_sm3.py (3 seeds, SM3 + Chemprop)
   sm1_vs_sm3/results/summary.json       <- run_sm1_vs_sm3.py      (3 seeds, SM1 xTB on Novartis OOD)
+  raw BigSolDB v2.2 + MixtureSolDB       -> zero-shot binary mixtures (not covered by the runners,
+                                           as Chemprop cannot represent mixtures): SM3 is trained
+                                           for each seed and validated in a temporary directory
 
-Every plotted mean and standard deviation is recomputed here from the per-seed
-records in those files (and checked against the aggregates the runners report).
-Significance stars (panel A) use the paired per-solute Wilcoxon tests (SM3 vs. Chemprop)
-stored by the runner.
+Plotted means/standard deviations are computed from the per-seed records (and checked
+against the aggregates the runners report). Significance stars (panel A) are the paired
+per-solute Wilcoxon tests (SM3 vs. Chemprop) stored by the runner.
 
-Usage (from repo root; needs matplotlib, seaborn, numpy, pandas):
+Usage (from repo root; needs matplotlib, seaborn, numpy, pandas; ~2 min for the 3 SM3 trainings):
   python sm3/experiments/plot_external_validation.py
+
+Writes only external_validation/fig_external_validation.pdf.
 """
 
 from __future__ import annotations
@@ -29,6 +31,11 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
+import re
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 import matplotlib
@@ -42,6 +49,11 @@ EXPERIMENTS_DIR = Path(__file__).resolve().parent
 CHEMPROP_SUMMARY = EXPERIMENTS_DIR / "chemprop_vs_sm3" / "results" / "summary.json"
 SM1_SUMMARY = EXPERIMENTS_DIR / "sm1_vs_sm3" / "results" / "summary.json"
 OUT_DIR = EXPERIMENTS_DIR / "external_validation"
+SM3_DIR = EXPERIMENTS_DIR.parent
+BIGSOLDB_CSV = SM3_DIR / "public_domain_data" / "BigSolDBv2.2.csv"
+MIXTURESOLDB_ZIP = SM3_DIR.parent / "validation" / "MixtureSolDB.csv.zip"
+SEEDS = (42, 43, 44)
+BINARY = "MixtureSolDB_BinaryMixtures"
 
 # Benchmarks, top to bottom: (key in summary.json, display label)
 BENCHMARKS = [
@@ -49,6 +61,7 @@ BENCHMARKS = [
     ("SolProp_CombiSolu-Exp", "SolProp Exp"),
     ("SolProp_CombiSolu-Exp-HighT", "SolProp Exp-HighT\n(273–593 K)"),
     ("MixtureSolDB_PureEndpoints", "MixtureSolDB pure"),
+    (BINARY, "MixtureSolDB binary\n(zero-shot)"),
     ("ONSC_Solid_Ambient_Pure", "ONSC"),
     ("Novartis_OOD", "Novartis OOD"),
     ("Pooled_All_External_Pure", "Pooled external\n(pure)"),
@@ -70,10 +83,47 @@ def mean_std(values: list[float]) -> tuple[float, float]:
     return float(v.mean()), float(v.std(ddof=1)) if len(v) > 1 else 0.0
 
 
+def sm3_binary_mixtures(seed: int, tmp: Path) -> dict:
+    """Train SM3 (released settings) for `seed` and validate it zero-shot on MixtureSolDB binary mixtures."""
+    sys.path.insert(0, str(EXPERIMENTS_DIR))
+    from run_external_validation import build_solvent_molar_density_table, extract_mixturesoldb, write_tsv
+
+    cli = SM3_DIR / "target" / "release" / "solvmate"
+    if not cli.exists():
+        env = dict(os.environ, PATH=str(Path.home() / ".cargo" / "bin") + os.pathsep + os.environ["PATH"])
+        subprocess.run(["cargo", "build", "--offline", "--release", "-p", "solvmate-cli"],
+                       cwd=SM3_DIR, env=env, check=True)
+    model, ext = tmp / f"sm3_seed{seed}.sm3", tmp / "binary_mixtures.tsv"
+    if not ext.exists():
+        _, mixtures, _ = extract_mixturesoldb(MIXTURESOLDB_ZIP, build_solvent_molar_density_table(BIGSOLDB_CSV))
+        write_tsv(ext, mixtures)
+    subprocess.run([str(cli), "train", "--data", str(BIGSOLDB_CSV), "--out", str(model), "--epochs", "60",
+                    "--hidden", "96", "--layers", "3", "--temp-head", "apelblat", "--seed", str(seed)],
+                   check=True, capture_output=True)
+    out = subprocess.run([str(cli), "validate-ext", "--model", str(model), "--train-data", str(BIGSOLDB_CSV),
+                          "--ext-data", str(ext), "--name", BINARY, "--seed", str(seed)],
+                         check=True, capture_output=True, text=True).stdout
+    num = lambda pat: float(re.search(pat, out).group(1))
+    return dict(
+        cs_rho=num(r"Cross-Solvent\(25C\) rho=([-\d.]+)"),
+        abs_mae=num(r"Abs MAE=([-\d.]+)"),
+        temp_delta_mae=num(r"dT_MAE=([-\d.]+)"),
+        n_cs25=int(num(r"(\d+) cs_25C")),
+    )
+
+
 def collect(cp: dict, sm1: dict) -> pd.DataFrame:
     """One row per (benchmark, model, metric): mean, std, n, p (paired Wilcoxon vs. Chemprop)."""
     rows = []
     for key, label in BENCHMARKS:
+        if key == BINARY:  # SM3 only: a two-component Chemprop model cannot represent mixtures
+            with tempfile.TemporaryDirectory(prefix="sm3_binary_") as tmp:
+                per_seed = [sm3_binary_mixtures(s, Path(tmp)) for s in SEEDS]
+            for metric, _, _ in METRICS:
+                m, s = mean_std([r[metric] for r in per_seed])
+                rows.append(dict(benchmark=key, label=label, model="Solvmate 3.0", metric=metric,
+                                 mean=m, std=s, n_cs25=per_seed[0]["n_cs25"], p=math.nan))
+            continue
         block = cp["bigsoldb_test"] if key == "bigsoldb_test" else cp["external_benchmarks"][key]
         tests = block.get("paired_tests", {})
         for model, seeds_key, agg_key in [
@@ -115,8 +165,7 @@ def stars(p: float) -> str:
 
 def draw(df: pd.DataFrame, out_dir: Path) -> None:
     sns.set_theme(style="darkgrid", context="paper", font_scale=1.1)
-    plt.rcParams["svg.fonttype"] = "none"
-    fig, axes = plt.subplots(1, 3, figsize=(10.5, 5.4), sharey=True)
+    fig, axes = plt.subplots(1, 3, figsize=(10.5, 6.0), sharey=True)
     y_base = np.arange(len(BENCHMARKS))[::-1].astype(float)
     bar_h = 0.26
     offsets = {"Solvmate 3.0": bar_h, "Chemprop v2": 0.0, "Solvmate 1.0 (xTB)": -bar_h}  # legend order, top to bottom
@@ -135,6 +184,9 @@ def draw(df: pd.DataFrame, out_dir: Path) -> None:
                 ax.text(xlim[0] + 0.02 * (xlim[1] - xlim[0]), y, note, va="center",
                         fontsize=8.5, color="#555555", style="italic")
                 continue
+            if key == BINARY:
+                ax.text(xlim[0] + 0.02 * (xlim[1] - xlim[0]), y + offsets["Chemprop v2"],
+                        "Chemprop: no mixtures", va="center", fontsize=8, color="#555555", style="italic")
             for _, r in plotted.iterrows():
                 yy = y + offsets[r.model]
                 ax.barh(yy, r["mean"], height=bar_h * 0.92, color=COLORS[r.model],
@@ -160,9 +212,7 @@ def draw(df: pd.DataFrame, out_dir: Path) -> None:
                bbox_to_anchor=(0.55, -0.01), fontsize=10)
     plt.tight_layout(rect=(0, 0.05, 1, 1))
     out_dir.mkdir(parents=True, exist_ok=True)
-    for ext in ("png", "pdf", "svg"):
-        fig.savefig(out_dir / f"fig_external_validation.{ext}", dpi=300 if ext == "png" else None,
-                    bbox_inches="tight")
+    fig.savefig(out_dir / "fig_external_validation.pdf", bbox_inches="tight")
     plt.close(fig)
 
 
@@ -175,10 +225,9 @@ def main() -> int:
     df = collect(cp, sm1)
     out_dir = Path(args.out_dir)
     draw(df, out_dir)
-    df.to_csv(out_dir / "plotted_values.csv", index=False, float_format="%.4f")
     show = df.pivot_table(index=["benchmark", "model"], columns="metric", values="mean").round(3)
     print(show.to_string())
-    print(f"\nwrote {out_dir}/fig_external_validation.{{png,pdf,svg}} and plotted_values.csv")
+    print(f"\nwrote {out_dir}/fig_external_validation.pdf")
     return 0
 
 
