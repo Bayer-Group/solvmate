@@ -17,8 +17,7 @@ Inputs (all already in the repository):
                                            for each seed and validated in a temporary directory
 
 Plotted means/standard deviations are computed from the per-seed records (and checked
-against the aggregates the runners report). Significance stars (panel A) are the paired
-per-solute Wilcoxon tests (SM3 vs. Chemprop) stored by the runner.
+against the aggregates the runners report).
 
 Usage (from repo root; needs matplotlib, seaborn, numpy, pandas; ~2 min for the 3 SM3 trainings):
   python sm3/experiments/plot_external_validation.py
@@ -157,12 +156,6 @@ def collect(cp: dict, sm1: dict) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def stars(p: float) -> str:
-    if math.isnan(p):
-        return ""
-    return "***" if p < 1e-3 else "**" if p < 1e-2 else "*" if p < 5e-2 else "n.s."
-
-
 def draw(df: pd.DataFrame, out_dir: Path) -> None:
     sns.set_theme(style="darkgrid", context="paper", font_scale=1.1)
     fig, axes = plt.subplots(1, 3, figsize=(10.5, 6.0), sharey=True)
@@ -192,13 +185,6 @@ def draw(df: pd.DataFrame, out_dir: Path) -> None:
                 ax.barh(yy, r["mean"], height=bar_h * 0.92, color=COLORS[r.model],
                         xerr=r["std"] if r["std"] > 0 else None, ecolor="#333333",
                         error_kw=dict(lw=0.9, capsize=2), zorder=3)
-                # Stars only for ranking: every significant cs_rho difference favours SM3, whereas the
-                # direction of the paired abs-MAE differences varies between benchmarks (see text).
-                if r.model == "Solvmate 3.0" and metric == "cs_rho":
-                    s = stars(r.p)
-                    if s:
-                        ax.text(r["mean"] + (r["std"] or 0) + 0.015 * (xlim[1] - xlim[0]), yy, s,
-                                va="center", fontsize=8, color="#222222")
             if metric == "cs_rho" and key != "bigsoldb_test":  # cs25 count not stored for the test split
                 ax.text(xlim[1] * 0.985, y + offsets["Chemprop v2"], f"n={int(here.n_cs25.iloc[0])}",
                         va="center", ha="right", fontsize=7.5, color="#555555")
