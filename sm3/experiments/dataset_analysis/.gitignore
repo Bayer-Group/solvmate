@@ -1,0 +1,4 @@
+# Generated figures (reproduced via ../analyze_datasets_mw_temp_umap.py)
+*.png
+*.pdf
+*.svg

@@ -863,6 +863,11 @@ fn emit_smiles_node(
     used_digits: &mut [bool; 100],
     out: &mut String,
 ) {
+    // Sort ring closures by ascending active ring digit so symmetric fused rings
+    // (e.g., pyrene `c34` vs `c43`) emit deterministically regardless of input atom order.
+    let mut sorted_closes = ring_closes[u].clone();
+    sorted_closes.sort_by_key(|&(_, edge_id)| active_ring_nums[edge_id].unwrap_or(u16::MAX));
+
     // Compute exact emitted OpenSMILES neighbor order for tetrahedral chirality parity:
     //   [parent?, IMPLICIT_H (if implicit_hs == 1)?, ring_closes..., ring_opens..., children...]
     let emitted_chirality = if mol.atoms[u].chirality == Chirality::None {
@@ -875,7 +880,7 @@ fn emit_smiles_node(
         if mol.atoms[u].implicit_hs == 1 {
             emitted_nbrs.push(IMPLICIT_H_SENTINEL);
         }
-        for &(partner, _) in &ring_closes[u] {
+        for &(partner, _) in &sorted_closes {
             emitted_nbrs.push(partner);
         }
         for &(partner, _, _) in &ring_opens[u] {
@@ -894,7 +899,7 @@ fn emit_smiles_node(
     format_atom(mol, u, emitted_chirality, out);
 
     // Close rings first (freeing their ring digits for reuse!)
-    for &(_, edge_id) in &ring_closes[u] {
+    for &(_, edge_id) in &sorted_closes {
         if let Some(num) = active_ring_nums[edge_id].take() {
             format_ring_num(num, out);
             if usize::from(num) < used_digits.len() {
