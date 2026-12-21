@@ -1,25 +1,18 @@
 # Solvmate 3.0
 
-<img src="logo.png" alt="Solvmate Logo" width="260"/>
-
 ## About
 
-A practical application for recommending organic solvents and predicting temperature-dependent solubility, based on:
+A practical application for recommending organic solvents and predicting temperature-dependent solubility, described in:
 
-> **Solvmate – A hybrid physical/ML approach to solvent recommendation leveraging a rank-based problem framework**  
-> *Digital Discovery* (2024) · [DOI](https://doi.org/10.1039/D4DD00138A) · [Preprint](https://chemrxiv.org/engage/chemrxiv/article-details/662f451f418a5379b0012795)
+> **Solvmate 3.0–Physics-informed pairwise graph networks for temperature-dependent solvent recommendation in the browser**  
+> Jan Wollschläger · *ChemRxiv* (20 December 2026) · [DOI](https://doi.org/10.26434/chemrxiv.15014508/v1)
+>
+> To reproduce the results of the preprint, see release [`v3.0-preprint-arxiv`](https://github.com/jmwoll/solvmate/releases/tag/v3.0-preprint-arxiv).
 
 > [!TIP]
 > Try it out here: https://bayer-group.github.io/solvmate/
 
 Given a solute structure (drawn in the built-in 2D sketcher or entered as SMILES / MDL Molfile V2000) and a list of candidate solvents or mixtures (names, abbreviations, ratios, temperatures, or SMILES), Solvmate 3.0 ranks solvents by predicted solubility, estimates temperature-dependent solubility curves with apparent enthalpy of solution ($\Delta H_\text{sol}$), and supports optional calibration against known experimental measurements.
-
-## Citation
-
-Wollschläger, J. & Montanari, F. (2024).
-*Solvmate – a hybrid physical/ML approach to solvent recommendation leveraging a rank-based problem framework.*
-*Digital Discovery*, 3(9), 1749–1760.
-https://doi.org/10.1039/D4DD00138A
 
 ## Screenshots
 Predict Ranking:
@@ -32,7 +25,21 @@ Predict Temperature Curve:
 
 Solvmate 3.0 is trained on the verbatim public **BigSolDB v2.2** dataset stored in [`sm3/public_domain_data/`](sm3/public_domain_data/README.md) (Zenodo `22648301`, CC-BY-4.0 — `122,249` valid `LogS(mol/L)` measurements across `1,624` unique organic solutes and `72` solvents).
 
-Full reproduction commands and leak-free parent-grouped ablation tables (3-way Absolute vs. Relative vs. Joint framing ablation and MLP vs. van 't Hoff vs. Apelblat temperature-law ablation) are documented in [`sm3/experiments/README.md`](sm3/experiments/README.md).
+Full reproduction commands and leak-free parent-grouped ablation tables (3-way Absolute vs. Relative vs. Joint framing ablation and MLP vs. van 't Hoff vs. Apelblat temperature-law ablation) are documented in [`sm3/experiments/README.md`](sm3/experiments/README.md) (for the exact preprint snapshot, see release [`v3.0-preprint-arxiv`](https://github.com/jmwoll/solvmate/releases/tag/v3.0-preprint-arxiv)).
+
+## Citation
+
+**Solvmate 3.0 (current version):**
+
+Jan Wollschläger.
+*Solvmate 3.0–Physics-informed pairwise graph networks for temperature-dependent solvent recommendation in the browser.*
+*ChemRxiv*. 20 December 2026.
+DOI: https://doi.org/10.26434/chemrxiv.15014508/v1
+
+**Solvmate 1.0 (v1.0 — original publication):**
+
+> **Solvmate – A hybrid physical/ML approach to solvent recommendation leveraging a rank-based problem framework**  
+> Wollschläger, J. & Montanari, F. · *Digital Discovery* (2024), 3(9), 1749–1760 · [DOI](https://doi.org/10.1039/D4DD00138A) · [Preprint](https://chemrxiv.org/engage/chemrxiv/article-details/662f451f418a5379b0012795)
 
 ---
 
