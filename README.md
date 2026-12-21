@@ -53,13 +53,12 @@ roadmap/
 ├── v2.0/
 │   └── Port to a differential GNN / message-passing neural network
 │       architecture, plus usability improvements.
-├── v3.0/
-│   └── Rewrite in Rust, including many UI enhancements and a hardened
-│       security model (complete sandbox, no dependencies).
-├── * v3.1 (current version)/
+├── *v3.0 (current version)/
+│   ├── Rewrite in Rust, including many UI enhancements and a hardened
+│   │   security model (complete sandbox, no dependencies).
 │   └── More physically accurate temperature following using the
-│       Apelblat model.
-└── v3.2 (planned)/
+│       van't Hoff model.
+└── v3.1 (planned)/
     └── Incorporate additional public data sources and UI refinements.
 ```
 
@@ -123,7 +122,7 @@ cargo test-all
 cargo wasm
 cp target/wasm32-unknown-unknown/wasm-release/solvmate_web.wasm web/
 
-# Train a compact (~388 KiB f16) Apelblat model on public BigSolDB v2.2 (~30s on Apple Silicon)
+# Train a compact (~388 KiB f16) van 't Hoff model on public BigSolDB v2.2 (~30s on Apple Silicon)
 RUSTFLAGS="-C target-cpu=native" cargo run --offline --release -p solvmate-cli -- \
   train \
   --data public_domain_data/BigSolDBv2.2.csv \
@@ -131,7 +130,7 @@ RUSTFLAGS="-C target-cpu=native" cargo run --offline --release -p solvmate-cli -
   --epochs 60 \
   --hidden 96 \
   --layers 3 \
-  --temp-head apelblat \
+  --temp-head vanthoff \
   --seed 42
 ```
 
