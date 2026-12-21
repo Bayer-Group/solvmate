@@ -1,5 +1,8 @@
 # Solvmate 3.0 Reproducible Experiments
 
+> [!NOTE]
+> The Python plotting and orchestration scripts referenced in the preprint have been removed from `main` to keep the repository free of Python code and dependencies. To reproduce the full preprint and ESI pipeline (including all Python scripts and notebooks), please check out the [`v3.0-preprint-arxiv`](https://github.com/jmwoll/solvmate/releases/tag/v3.0-preprint-arxiv) release. All native Rust `solvmate-cli` commands, parent-grouped split files, and benchmark result tables remain available here.
+
 This directory documents all benchmark and ablation experiments for **Solvmate 3.0** so every table and figure can be reproduced deterministically, offline, and with zero external dependencies.
 
 ## Dataset & Provenance
