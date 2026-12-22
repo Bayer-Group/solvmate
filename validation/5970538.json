@@ -1,0 +1,272 @@
+{
+  "access": {
+    "embargo": {
+      "active": false,
+      "reason": null
+    },
+    "files": "public",
+    "record": "public",
+    "status": "open"
+  },
+  "created": "2022-02-07T09:13:43.268826+00:00",
+  "custom_fields": {},
+  "deletion_status": {
+    "is_deleted": false,
+    "status": "P"
+  },
+  "files": {
+    "count": 1,
+    "enabled": true,
+    "entries": {
+      "SolProp_v1.2.zip": {
+        "access": {
+          "hidden": false
+        },
+        "checksum": "md5:677d6f107df6fbd0e6d3963e32f06bdb",
+        "ext": "zip",
+        "id": "e3c849c3-a604-486a-8a4b-922c8a3e19e3",
+        "key": "SolProp_v1.2.zip",
+        "links": {
+          "container": "https://zenodo.org/api/records/5970538/files/SolProp_v1.2.zip/container",
+          "content": "https://zenodo.org/api/records/5970538/files/SolProp_v1.2.zip/content",
+          "self": "https://zenodo.org/api/records/5970538/files/SolProp_v1.2.zip"
+        },
+        "metadata": null,
+        "mimetype": "application/zip",
+        "size": 268574239,
+        "storage_class": "L"
+      }
+    },
+    "order": [],
+    "total_bytes": 268574239
+  },
+  "id": "5970538",
+  "is_draft": false,
+  "is_published": true,
+  "links": {
+    "access": "https://zenodo.org/api/records/5970538/access",
+    "access_grants": "https://zenodo.org/api/records/5970538/access/grants",
+    "access_links": "https://zenodo.org/api/records/5970538/access/links",
+    "access_request": "https://zenodo.org/api/records/5970538/access/request",
+    "access_users": "https://zenodo.org/api/records/5970538/access/users",
+    "communities": "https://zenodo.org/api/records/5970538/communities",
+    "communities-suggestions": "https://zenodo.org/api/records/5970538/communities-suggestions",
+    "doi": "https://doi.org/10.1021/jacs.2c01768",
+    "draft": "https://zenodo.org/api/records/5970538/draft",
+    "file_modification": "https://zenodo.org/api/records/5970538/file-modification",
+    "files": "https://zenodo.org/api/records/5970538/files",
+    "latest": "https://zenodo.org/api/records/5970538/versions/latest",
+    "latest_html": "https://zenodo.org/records/5970538/latest",
+    "media_files": "https://zenodo.org/api/records/5970538/media-files",
+    "parent": "https://zenodo.org/api/records/5970537",
+    "parent_html": "https://zenodo.org/records/5970537",
+    "preview_html": "https://zenodo.org/records/5970538?preview=1",
+    "quota_increase": "https://zenodo.org/api/records/5970538/quota-increase",
+    "request_deletion": "https://zenodo.org/api/records/5970538/request-deletion",
+    "requests": "https://zenodo.org/api/records/5970538/requests",
+    "reserve_doi": "https://zenodo.org/api/records/5970538/draft/pids/doi",
+    "self": "https://zenodo.org/api/records/5970538",
+    "self_doi": "https://doi.org/10.1021/jacs.2c01768",
+    "self_doi_html": "https://zenodo.org/doi/10.1021/jacs.2c01768",
+    "self_html": "https://zenodo.org/records/5970538",
+    "self_iiif_manifest": "https://zenodo.org/api/iiif/record:5970538/manifest",
+    "self_iiif_sequence": "https://zenodo.org/api/iiif/record:5970538/sequence/default",
+    "versions": "https://zenodo.org/api/records/5970538/versions"
+  },
+  "media_files": {
+    "count": 0,
+    "enabled": false,
+    "entries": {},
+    "order": [],
+    "total_bytes": 0
+  },
+  "metadata": {
+    "creators": [
+      {
+        "affiliations": [
+          {
+            "name": "Massachusetts Institute of Technology"
+          }
+        ],
+        "person_or_org": {
+          "family_name": "Vermeire",
+          "given_name": "Florence",
+          "identifiers": [
+            {
+              "identifier": "0000-0002-5607-8152",
+              "scheme": "orcid"
+            }
+          ],
+          "name": "Vermeire, Florence",
+          "type": "personal"
+        }
+      },
+      {
+        "affiliations": [
+          {
+            "name": "Massachusetts Institute of Technology"
+          }
+        ],
+        "person_or_org": {
+          "family_name": "Chung",
+          "given_name": "Yunsie",
+          "identifiers": [
+            {
+              "identifier": "0000-0002-3097-010X",
+              "scheme": "orcid"
+            }
+          ],
+          "name": "Chung, Yunsie",
+          "type": "personal"
+        }
+      },
+      {
+        "affiliations": [
+          {
+            "name": "Massachusetts Institute of Technology"
+          }
+        ],
+        "person_or_org": {
+          "family_name": "Green",
+          "given_name": "William",
+          "identifiers": [
+            {
+              "identifier": "0000-0003-2603-9694",
+              "scheme": "orcid"
+            }
+          ],
+          "name": "Green, William",
+          "type": "personal"
+        }
+      }
+    ],
+    "description": "<p>The datasets and supplementary materials for the manuscript &quot;Predicting Solubility Limits of Organic Solutes<br>\nfor a Wide Range of Solvents and Temperatures&quot; by Florence H. Vermeire, Yunsie Chung, and William H. Green.&nbsp;<strong>Citations should refer directly to the manuscript (</strong><a href=\"https://eur03.safelinks.protection.outlook.com/?url=https%3A%2F%2Fdoi.org%2F10.1021%2Fjacs.2c01768&amp;data=05%7C01%7CFlorence.Vermeire%40ugent.be%7C31f767a36cf547f91aef08da48bb3fcd%7Cd7811cdeecef496c8f91a1786241b99c%7C1%7C0%7C637902266316761522%7CUnknown%7CTWFpbGZsb3d8eyJWIjoiMC4wLjAwMDAiLCJQIjoiV2luMzIiLCJBTiI6Ik1haWwiLCJXVCI6Mn0%3D%7C3000%7C%7C%7C&amp;sdata=1CKXFXvTtqOGDSBpSw8AeKCt25%2B27CC%2FNU7Ery276D0%3D&amp;reserved=0\">https://doi.org/10.1021/jacs.2c01768</a><strong>).</strong></p>\n\n<p>The preprint version of of the manuscript is available at:&nbsp;https://doi.org/10.26434/chemrxiv-2022-92hl1</p>\n\n<p>The SolProp data collection contains thermodynamic properties related to the dissolution of organic solutes in organic solvents and water.&nbsp;Thermodynamic properties included are solvation free energy at 298K (dGsolv), solvation enthalpy at 298K (dHsolv), Abraham Solute Parameters (E,S,A,B,L),&nbsp; aqueous solid solubility at 298K (logSaq), and solid solubility in organic solvents at various temperatures (logS). The dataset is limited to neutral solutes and solvents.</p>\n\n<p>Detailed information can be found in the &quot;ReadMe.txt&quot; file.</p>",
+    "languages": [
+      {
+        "id": "eng",
+        "title": {
+          "en": "English"
+        }
+      }
+    ],
+    "publication_date": "2022-07-01",
+    "publisher": "Zenodo",
+    "related_identifiers": [
+      {
+        "identifier": "10.1016/j.cej.2021.129307",
+        "relation_type": {
+          "id": "isnewversionof",
+          "title": {
+            "de": "Ist eine neue Version von",
+            "en": "Is new version of"
+          }
+        },
+        "scheme": "doi"
+      }
+    ],
+    "resource_type": {
+      "id": "dataset",
+      "title": {
+        "de": "Datensatz",
+        "en": "Dataset"
+      }
+    },
+    "rights": [
+      {
+        "description": {
+          "en": "The Creative Commons Attribution license allows re-distribution and re-use of a licensed work on the condition that the creator is appropriately credited."
+        },
+        "icon": "cc-by-icon",
+        "id": "cc-by-4.0",
+        "props": {
+          "scheme": "spdx",
+          "url": "https://creativecommons.org/licenses/by/4.0/legalcode"
+        },
+        "title": {
+          "en": "Creative Commons Attribution 4.0 International"
+        }
+      }
+    ],
+    "subjects": [
+      {
+        "subject": "Solvent"
+      },
+      {
+        "subject": "Solute"
+      },
+      {
+        "subject": "Solvation"
+      },
+      {
+        "subject": "Dissolution"
+      },
+      {
+        "subject": "Solvation Free Energy"
+      },
+      {
+        "subject": "Solvation Enthalpy"
+      },
+      {
+        "subject": "Abraham Solute Parameters"
+      },
+      {
+        "subject": "Aqueous Solubility"
+      },
+      {
+        "subject": "Solubility"
+      },
+      {
+        "subject": "Thermodynamic Equilibrium"
+      },
+      {
+        "subject": "Phase Transition"
+      }
+    ],
+    "title": "SolProp Dataset for: Predicting Solubility Limits of Organic Solutes for a Wide Range of Solvents and Temperatures",
+    "version": "v1.2."
+  },
+  "parent": {
+    "access": {
+      "owned_by": {
+        "user": "293850"
+      }
+    },
+    "communities": {},
+    "id": "5970537",
+    "pids": {}
+  },
+  "pids": {
+    "doi": {
+      "identifier": "10.1021/jacs.2c01768",
+      "provider": "external"
+    },
+    "oai": {
+      "identifier": "oai:zenodo.org:5970538",
+      "provider": "oai"
+    }
+  },
+  "revision_id": 7,
+  "stats": {
+    "all_versions": {
+      "data_volume": 572769342641.0,
+      "downloads": 2133,
+      "unique_downloads": 1523,
+      "unique_views": 5372,
+      "views": 5788
+    },
+    "this_version": {
+      "data_volume": 571157897207.0,
+      "downloads": 2127,
+      "unique_downloads": 1517,
+      "unique_views": 5344,
+      "views": 5758
+    }
+  },
+  "status": "published",
+  "swh": {},
+  "updated": "2023-02-21T08:25:14.219435+00:00",
+  "versions": {
+    "index": 1,
+    "is_latest": true
+  }
+}

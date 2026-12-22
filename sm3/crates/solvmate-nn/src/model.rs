@@ -153,7 +153,7 @@ impl Default for ModelConfig {
             edge_dim: EDGE_FEAT_DIM,
             hidden_dim: 96,
             num_layers: 3,
-            temp_head: TempHead::Apelblat,
+            temp_head: TempHead::VantHoff,
         }
     }
 }

@@ -1,0 +1,4 @@
+# Generated figures (reproduced via ../reproduce_temp_law_ablation.py)
+*.png
+*.pdf
+*.svg
